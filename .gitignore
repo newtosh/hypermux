@@ -1,0 +1,12 @@
+# Binary
+hypermux
+
+# Debug logs
+*.log
+
+# IDE/Editor
+.vscode/
+.idea/
+
+# OS files
+.DS_Store

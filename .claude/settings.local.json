@@ -1,0 +1,18 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(go build:*)",
+      "Bash(~/go/bin/go build:*)",
+      "Bash(echo:*)",
+      "Bash(~/go/bin/go version:*)",
+      "Bash(source ~/.zshrc)",
+      "Bash(go version:*)",
+      "Bash(~/go/bin/go doc:*)",
+      "Bash(grep:*)",
+      "Bash(~/go/bin/go list:*)",
+      "Bash(cat:*)",
+      "Bash(ls:*)",
+      "Bash(git init)"
+    ]
+  }
+}
