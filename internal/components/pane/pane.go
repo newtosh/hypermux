@@ -23,6 +23,9 @@ type Model struct {
 	focused   bool
 	startTime time.Time
 	duration  time.Duration
+	// Workspace stats for file change footer
+	workspaceStats *messages.WorkspaceStats
+	workspaceID    string
 }
 
 // New creates a new pane model
@@ -42,9 +45,14 @@ func (m *Model) SetSize(width, height int) {
 	m.width = width
 	m.height = height
 
-	// Account for borders and header
+	// Account for borders, header, and footer (if workspace is active)
 	contentWidth := width - 4
 	contentHeight := height - 4
+
+	// Reserve space for footer if workspace is active
+	if m.workspaceID != "" {
+		contentHeight -= 2 // Separator + footer line
+	}
 
 	if contentWidth < 1 {
 		contentWidth = 1
@@ -114,6 +122,30 @@ func (m *Model) SetContent(content string) {
 func (m *Model) ClearOutput() {
 	m.Output.Reset()
 	m.viewport.SetContent("")
+}
+
+// SetWorkspaceStats updates the workspace statistics for the footer
+func (m *Model) SetWorkspaceStats(stats *messages.WorkspaceStats, workspaceID string) {
+	oldWorkspaceActive := m.workspaceID != ""
+	newWorkspaceActive := workspaceID != ""
+
+	m.workspaceStats = stats
+	m.workspaceID = workspaceID
+
+	// Recalculate viewport size if workspace activation changed
+	if oldWorkspaceActive != newWorkspaceActive {
+		m.SetSize(m.width, m.height)
+	}
+}
+
+// GetWorkspaceID returns the workspace ID associated with this pane
+func (m Model) GetWorkspaceID() string {
+	return m.workspaceID
+}
+
+// HasWorkspaceChanges returns true if the workspace has uncommitted changes
+func (m Model) HasWorkspaceChanges() bool {
+	return m.workspaceStats != nil && m.workspaceStats.HasChanges()
 }
 
 // Update handles messages
@@ -233,23 +265,56 @@ func (m Model) View() string {
 		viewportContent = m.viewport.View()
 	}
 
-	// Content - account for border width when rendering separator
-	separatorWidth := m.width - 4
-	if separatorWidth < 0 {
-		separatorWidth = 0
+	// Content width inside border and padding: width - 2 (border) - 2 (padding)
+	contentWidth := m.width - 4
+	if contentWidth < 0 {
+		contentWidth = 0
 	}
 
-	content := lipgloss.JoinVertical(lipgloss.Left,
+	// Calculate available height for content inside the border
+	// m.height is the total pane height including borders
+	// We subtract 2 for top/bottom borders
+	innerHeight := m.height - 2
+	if innerHeight < 0 {
+		innerHeight = 0
+	}
+
+	// Build the main content (header + separator + viewport)
+	mainContent := lipgloss.JoinVertical(lipgloss.Left,
 		headerLine,
-		strings.Repeat("─", separatorWidth),
+		strings.Repeat("─", contentWidth),
 		viewportContent,
 	)
 
-	// Set explicit width to match the pane's allocated width minus borders
+	// Show footer if workspace is active (workspaceID is set)
+	if m.workspaceID != "" {
+		footer := m.renderWorkspaceFooter(contentWidth, borderColor)
+		
+		// Calculate how many lines the main content takes
+		mainLines := strings.Count(mainContent, "\n") + 1
+		footerLines := 1
+		
+		// Calculate padding needed to push footer to the very bottom
+		// innerHeight is what we have inside the border
+		paddingLines := innerHeight - mainLines - footerLines
+		if paddingLines < 0 {
+			paddingLines = 0
+		}
+		
+		// Build padding
+		padding := ""
+		if paddingLines > 0 {
+			padding = strings.Repeat("\n", paddingLines)
+		}
+		
+		mainContent = mainContent + padding + "\n" + footer
+	}
+
+	// Set explicit width and height for the content area (inside border)
 	return borderStyle.
 		Width(m.width - 2). // -2 for border characters
-		Height(m.height).
-		Render(content)
+		Height(innerHeight).
+		Render(mainContent)
 }
 
 // statusIcon returns the status indicator icon
@@ -286,4 +351,117 @@ func (m Model) statusColor() lipgloss.Color {
 	default:
 		return styles.ColorBorder
 	}
+}
+
+// renderWorkspaceFooter renders the workspace file change footer with powerline styling
+func (m Model) renderWorkspaceFooter(width int, borderColor lipgloss.Color) string {
+	// Background color for the main section
+	bgColor := lipgloss.Color("#44475A") // Dracula comment color
+	
+	// Style for the HyperMux label section (uses border color as background)
+	labelStyle := lipgloss.NewStyle().
+		Background(borderColor).
+		Foreground(lipgloss.Color("#282A36")). // Dark text on colored bg
+		Bold(true)
+
+	// Separator between label and content
+	sepStyle := lipgloss.NewStyle().
+		Background(bgColor).
+		Foreground(borderColor)
+
+	// Main content section style
+	contentStyle := lipgloss.NewStyle().
+		Background(bgColor).
+		Foreground(lipgloss.Color("#F8F8F2")) // Light text
+
+	// Colored text styles (on the bg)
+	addedStyle := lipgloss.NewStyle().
+		Background(bgColor).
+		Foreground(lipgloss.Color("#50FA7B")). // Green
+		Bold(true)
+
+	removedStyle := lipgloss.NewStyle().
+		Background(bgColor).
+		Foreground(lipgloss.Color("#FF5555")). // Red
+		Bold(true)
+
+	modifiedStyle := lipgloss.NewStyle().
+		Background(bgColor).
+		Foreground(lipgloss.Color("#FFB86C")). // Orange
+		Bold(true)
+
+	// Hint style - use a visible cyan color
+	hintStyle := lipgloss.NewStyle().
+		Background(bgColor).
+		Foreground(lipgloss.Color("#8BE9FD")) // Cyan - readable
+
+	// Build the label section
+	label := labelStyle.Render(" HyperMux ")
+	sep := sepStyle.Render(" ")
+
+	// Handle case where we have workspace but no stats yet or no changes
+	if m.workspaceStats == nil || !m.workspaceStats.HasChanges() {
+		// Show "Workspace active" with no changes
+		statusText := contentStyle.Render("Workspace active - No changes yet")
+		content := label + sep + statusText
+		
+		// Calculate padding to fill the width exactly
+		contentWidth := lipgloss.Width(content)
+		paddingNeeded := width - contentWidth
+		if paddingNeeded > 0 {
+			padding := lipgloss.NewStyle().
+				Background(bgColor).
+				Render(strings.Repeat(" ", paddingNeeded))
+			content += padding
+		}
+		return content
+	}
+
+	stats := m.workspaceStats
+
+	// Build file summary
+	total := stats.Total()
+	
+	var changeParts []string
+	if stats.FilesAdded > 0 {
+		changeParts = append(changeParts, addedStyle.Render(fmt.Sprintf("+%d", stats.FilesAdded)))
+	}
+	if stats.FilesModified > 0 {
+		changeParts = append(changeParts, modifiedStyle.Render(fmt.Sprintf("~%d", stats.FilesModified)))
+	}
+	if stats.FilesDeleted > 0 {
+		changeParts = append(changeParts, removedStyle.Render(fmt.Sprintf("-%d", stats.FilesDeleted)))
+	}
+
+	fileSection := contentStyle.Render(fmt.Sprintf("Files: %d ", total))
+	if len(changeParts) > 0 {
+		fileSection += contentStyle.Render("(") + strings.Join(changeParts, contentStyle.Render(" ")) + contentStyle.Render(")")
+	}
+
+	// Line stats
+	lineSection := ""
+	if stats.LinesAdded > 0 || stats.LinesRemoved > 0 {
+		lineSection = contentStyle.Render(" | Lines: ") +
+			addedStyle.Render(fmt.Sprintf("+%d", stats.LinesAdded)) +
+			contentStyle.Render(" ") +
+			removedStyle.Render(fmt.Sprintf("-%d", stats.LinesRemoved))
+	}
+
+	// Hint - more visible
+	hint := contentStyle.Render(" | ") + hintStyle.Render(":diff") + contentStyle.Render(" to review")
+
+	// Combine all parts
+	content := label + sep + fileSection + lineSection + hint
+
+	// Calculate padding to fill the width exactly
+	contentWidth := lipgloss.Width(content)
+	paddingNeeded := width - contentWidth
+	if paddingNeeded > 0 {
+		padding := lipgloss.NewStyle().
+			Background(bgColor).
+			Render(strings.Repeat(" ", paddingNeeded))
+		content += padding
+	}
+
+	return content
 }

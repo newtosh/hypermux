@@ -12,6 +12,7 @@ var (
 	ColorError      = lipgloss.Color("#FF0000")
 	ColorFocused    = lipgloss.Color("#00BFFF")
 	ColorCommand    = lipgloss.Color("#F1FA8C") // Yellow for command mode
+	ColorCommandDim = lipgloss.Color("#8B8B5A") // Dim yellow for unfocused command mode
 
 	// UI colors
 	ColorBackground  = lipgloss.Color("#1E1E1E")
@@ -20,6 +21,10 @@ var (
 	ColorTextDim     = lipgloss.Color("#888888")
 	ColorAccent      = lipgloss.Color("#BD93F9")
 	ColorStatusBar   = lipgloss.Color("#282A36")
+
+	// Diff viewer colors
+	ColorDiffViewerFocused   = lipgloss.Color("#BD93F9") // Bright purple when focused
+	ColorDiffViewerUnfocused = lipgloss.Color("#6E5494") // Dim purple when unfocused
 )
 
 // Styles
@@ -62,6 +67,11 @@ var (
 	InputCommandStyle = lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(ColorCommand).
+		Padding(0, 1)
+
+	InputCommandUnfocusedStyle = lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(ColorCommandDim).
 		Padding(0, 1)
 
 	// Status indicator styles

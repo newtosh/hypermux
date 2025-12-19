@@ -18,8 +18,9 @@ import (
 type InputMode int
 
 const (
-	ModePrompt  InputMode = iota // Normal prompt mode
-	ModeCommand                  // Command mode (like vim's :)
+	ModePrompt      InputMode = iota // Normal prompt mode
+	ModeCommand                      // Command mode (like vim's :)
+	ModeCommandOnly                  // Command-only mode (no prompts allowed)
 )
 
 // historyFile represents the structure of the persisted history file
@@ -162,9 +163,12 @@ func (m *Model) Reset() {
 // SetMode changes the input mode
 func (m *Model) SetMode(mode InputMode) {
 	m.mode = mode
-	if mode == ModeCommand {
+	switch mode {
+	case ModeCommand:
 		m.textInput.Placeholder = "Enter command..."
-	} else {
+	case ModeCommandOnly:
+		m.textInput.Placeholder = "Commands only (type : for help)..."
+	default:
 		m.textInput.Placeholder = "Enter prompt..."
 	}
 }
@@ -298,7 +302,7 @@ func (m *Model) Update(msg tea.Msg) (*Model, tea.Cmd) {
 				m.textInput.Reset()
 
 				// Route based on current mode
-				if m.mode == ModeCommand {
+				if m.mode == ModeCommand || m.mode == ModeCommandOnly {
 					// In command mode, send as CommandMsg
 					return m, func() tea.Msg {
 						return messages.CommandMsg{Command: value}
@@ -355,11 +359,16 @@ func (m Model) View() string {
 	var labelColor lipgloss.Color
 
 	// Choose style and label based on mode
-	if m.mode == ModeCommand {
-		style = styles.InputCommandStyle
+	switch m.mode {
+	case ModeCommand, ModeCommandOnly:
+		if m.focused {
+			style = styles.InputCommandStyle
+		} else {
+			style = styles.InputCommandUnfocusedStyle
+		}
 		labelText = "Command: "
 		labelColor = styles.ColorCommand
-	} else {
+	default:
 		if m.focused {
 			style = styles.InputFocusedStyle
 		} else {

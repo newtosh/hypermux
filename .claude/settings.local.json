@@ -12,7 +12,10 @@
       "Bash(~/go/bin/go list:*)",
       "Bash(cat:*)",
       "Bash(ls:*)",
-      "Bash(git init)"
+      "Bash(git init)",
+      "Bash(git add:*)",
+      "Bash(git commit:*)",
+      "Bash(git reset:*)"
     ]
   }
 }

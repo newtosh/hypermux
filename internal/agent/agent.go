@@ -551,7 +551,7 @@ func (a *CopilotAgent) readOutput() {
 	buf := make([]byte, 4096)
 	// Throttle updates: minimum 50ms between screen refreshes
 	const minUpdateInterval = 50 * time.Millisecond
-	
+
 	for {
 		n, err := a.pty.Read(buf)
 		if err != nil {
@@ -637,20 +637,19 @@ func (a *CopilotAgent) readOutput() {
 func (a *CopilotAgent) SendInput(input string) error {
 	logDebug("[CopilotAgent SendInput] Called with input: %q (len=%d)", input, len(input))
 
-	// DEBUG: Log each byte in the input
-	for i := 0; i < len(input); i++ {
-		logDebug("[CopilotAgent SendInput] Byte %d: 0x%02X (%q)", i, input[i], string(input[i]))
-	}
-
 	if !a.running || a.pty == nil {
 		logDebug("[CopilotAgent SendInput] ERROR: agent not running (running=%v, pty=%v)", a.running, a.pty != nil)
 		return fmt.Errorf("agent not running")
 	}
 
-	// Send entire input as a single write
-	// Copilot CLI may have issues with character-by-character input
-	logDebug("[CopilotAgent SendInput] Writing entire input as single write")
+	// Capture current output state before sending
+	outputBefore := a.vterm.GetContent()
+
+	// Send the entire input at once followed by CR
+	// Character-by-character sending was causing issues with multi-word prompts
 	inputBytes := []byte(input)
+	logDebug("[CopilotAgent SendInput] Writing input: %q (%d bytes)", input, len(inputBytes))
+
 	n, err := a.pty.Write(inputBytes)
 	if err != nil {
 		logDebug("[CopilotAgent SendInput] ERROR writing input to PTY: %v", err)
@@ -661,9 +660,9 @@ func (a *CopilotAgent) SendInput(input string) error {
 	}
 
 	// Brief pause before sending Enter
-	time.Sleep(100 * time.Millisecond)
+	time.Sleep(50 * time.Millisecond)
 
-	// Send carriage return (\r) instead of newline (\n)
+	// Send carriage return (\r) for Enter key
 	logDebug("[CopilotAgent SendInput] Sending carriage return (Enter) - byte: 0x0D")
 	_, err = a.pty.Write([]byte("\r"))
 	if err != nil {
@@ -671,7 +670,29 @@ func (a *CopilotAgent) SendInput(input string) error {
 		return fmt.Errorf("failed to send Enter: %w", err)
 	}
 
-	logDebug("[CopilotAgent SendInput] Successfully sent %d characters + Enter to PTY", len(input))
+	// Verify the prompt was submitted by checking for output changes
+	// If no change detected, retry sending CR
+	maxRetries := 2
+	for retry := 0; retry < maxRetries; retry++ {
+		time.Sleep(300 * time.Millisecond)
+		outputAfter := a.vterm.GetContent()
+
+		// Check if output changed significantly (prompt was processed)
+		if outputAfter != outputBefore && len(outputAfter) > len(outputBefore) {
+			logDebug("[CopilotAgent SendInput] Prompt submitted successfully (output changed)")
+			return nil
+		}
+
+		// No change detected, retry sending Enter
+		logDebug("[CopilotAgent SendInput] No output change detected, retry %d/%d", retry+1, maxRetries)
+		_, err = a.pty.Write([]byte("\r"))
+		if err != nil {
+			logDebug("[CopilotAgent SendInput] ERROR writing retry CR to PTY: %v", err)
+			return fmt.Errorf("failed to retry Enter: %w", err)
+		}
+	}
+
+	logDebug("[CopilotAgent SendInput] Completed after retries")
 	return nil
 }
 
@@ -943,25 +964,29 @@ func (a *CodexAgent) SendInput(input string) error {
 		return fmt.Errorf("agent not running")
 	}
 
-	// Send entire input as a single write (like Copilot)
-	// This avoids issues with character-by-character input in TUI apps
-	logDebug("[CodexAgent SendInput] Writing entire input as single write")
-	inputBytes := []byte(input)
-	n, err := a.pty.Write(inputBytes)
-	if err != nil {
-		logDebug("[CodexAgent SendInput] ERROR writing input to PTY: %v", err)
-		return fmt.Errorf("failed to send input: %w", err)
-	}
-	if n != len(inputBytes) {
-		logDebug("[CodexAgent SendInput] WARNING: partial write (wrote %d of %d bytes)", n, len(inputBytes))
+	// Send input character by character with small delays to simulate human typing
+	// This is necessary because TUI apps use event-driven input
+	for i, char := range input {
+		charBytes := []byte(string(char))
+		logDebug("[CodexAgent SendInput] Writing char %d: %q (bytes: %v)", i, string(char), charBytes)
+		n, err := a.pty.Write(charBytes)
+		if err != nil {
+			logDebug("[CodexAgent SendInput] ERROR writing char %d to PTY: %v", i, err)
+			return fmt.Errorf("failed to send character %d: %w", i, err)
+		}
+		if n != len(charBytes) {
+			logDebug("[CodexAgent SendInput] WARNING: partial write for char %d (wrote %d of %d bytes)", i, n, len(charBytes))
+		}
+		// Small delay between characters (10ms = 100 chars/sec)
+		time.Sleep(10 * time.Millisecond)
 	}
 
-	// Brief pause before sending Enter
-	time.Sleep(100 * time.Millisecond)
+	// Longer pause before sending Enter to ensure all chars are processed
+	time.Sleep(50 * time.Millisecond)
 
 	// Send carriage return (\r) instead of newline (\n)
 	logDebug("[CodexAgent SendInput] Sending carriage return (Enter) - byte: 0x0D")
-	_, err = a.pty.Write([]byte("\r"))
+	_, err := a.pty.Write([]byte("\r"))
 	if err != nil {
 		logDebug("[CodexAgent SendInput] ERROR writing CR to PTY: %v", err)
 		return fmt.Errorf("failed to send Enter: %w", err)

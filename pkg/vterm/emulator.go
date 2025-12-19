@@ -129,6 +129,10 @@ func (e *Emulator) buildANSISequence(fg, bg vt10x.Color, mode int16) string {
 	// Add foreground color
 	if fg != vt10x.DefaultFG {
 		parts = append(parts, e.colorToANSI(fg, true))
+	} else {
+		// Explicitly set default foreground to light gray (matches terminal text)
+		// This prevents the cursor from appearing black
+		parts = append(parts, "38;2;200;200;200") // Light gray RGB
 	}
 
 	// Add background color
@@ -145,6 +149,11 @@ func (e *Emulator) colorToANSI(c vt10x.Color, foreground bool) string {
 		// Standard ANSI colors 0-15
 		colorNum := uint32(c)
 		if foreground {
+			// Override ANSI color 0 (black) to light gray for better visibility
+			// This fixes the Copilot cursor appearing black
+			if colorNum == 0 {
+				return "38;2;200;200;200" // Light gray RGB
+			}
 			if colorNum < 8 {
 				return fmt.Sprintf("%d", 30+colorNum)
 			}
