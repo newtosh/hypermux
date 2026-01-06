@@ -448,14 +448,14 @@ func (m Model) renderDiff(diff *workspace.DiffResult) string {
 		if len(runes) <= max {
 			return []string{s}
 		}
-		
+
 		var lines []string
 		for len(runes) > 0 {
 			if len(runes) <= max {
 				lines = append(lines, string(runes))
 				break
 			}
-			
+
 			// Find a good break point (space) within the max width
 			breakPoint := max
 			for i := max; i > max/2; i-- {
@@ -464,10 +464,10 @@ func (m Model) renderDiff(diff *workspace.DiffResult) string {
 					break
 				}
 			}
-			
+
 			lines = append(lines, string(runes[:breakPoint]))
 			runes = runes[breakPoint:]
-			
+
 			// Skip leading space on next line
 			for len(runes) > 0 && (runes[0] == ' ' || runes[0] == '\t') {
 				runes = runes[1:]
@@ -521,7 +521,7 @@ func (m Model) renderDiff(diff *workspace.DiffResult) string {
 					// Continuation lines get indent
 					prefix = " "
 				}
-				
+
 				var renderedLine string
 				switch line.Type {
 				case workspace.DiffLineContext:
@@ -587,7 +587,7 @@ func (m Model) View() string {
 	// Apply border with explicit inner dimensions (like agent pane)
 	// Width - 2 for border chars, Height is inner content height
 	diffPane := lipgloss.NewStyle().
-		Width(diffPaneWidth - 2).
+		Width(diffPaneWidth-2).
 		Height(innerHeight).
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(codeViewBorderColor).
@@ -709,7 +709,7 @@ func (m Model) renderFileList(width, height int, innerHeight int) string {
 
 	// Apply border with explicit inner dimensions (like agent pane)
 	return lipgloss.NewStyle().
-		Width(width - 2).
+		Width(width-2).
 		Height(innerHeight).
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(fileListBorderColor).
@@ -725,9 +725,9 @@ func (m Model) renderFileEntry(file FileEntry, selected bool, maxWidth int) stri
 	case ActionPending:
 		actionIcon = "○"
 	case ActionApply, ActionApplied:
-		actionIcon = "✓"
+		actionIcon = ""
 	case ActionDrop, ActionDropped:
-		actionIcon = "✗"
+		actionIcon = ""
 	}
 
 	// Change type indicator

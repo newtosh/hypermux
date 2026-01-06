@@ -1,0 +1,60 @@
+# Pre-commit hooks for HyperMux
+# Install: pip install pre-commit && pre-commit install
+# Run manually: pre-commit run --all-files
+
+repos:
+  # Go formatting
+  - repo: https://github.com/dnephin/pre-commit-golang
+    rev: v0.5.1
+    hooks:
+      - id: go-fmt
+        name: Format Go code
+        description: Run gofmt to format Go code
+      - id: go-vet
+        name: Vet Go code
+        description: Run go vet for static analysis
+      - id: go-imports
+        name: Fix Go imports
+        description: Run goimports to organize imports
+      - id: go-mod-tidy
+        name: Tidy Go modules
+        description: Run go mod tidy to clean dependencies
+
+  # Comprehensive Go linting
+  - repo: https://github.com/golangci/golangci-lint
+    rev: v1.55.2
+    hooks:
+      - id: golangci-lint
+        name: Lint Go code
+        description: Run golangci-lint for comprehensive linting
+        args: ['--timeout=5m']
+
+  # General file checks
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v4.5.0
+    hooks:
+      - id: trailing-whitespace
+        name: Trim trailing whitespace
+      - id: end-of-file-fixer
+        name: Fix end of files
+      - id: check-yaml
+        name: Check YAML syntax
+      - id: check-added-large-files
+        name: Check for large files
+        args: ['--maxkb=500']
+      - id: check-merge-conflict
+        name: Check for merge conflicts
+      - id: mixed-line-ending
+        name: Check line endings
+
+  # Markdown linting
+  - repo: https://github.com/igorshubovych/markdownlint-cli
+    rev: v0.37.0
+    hooks:
+      - id: markdownlint
+        name: Lint Markdown files
+        args: ['--fix']
+
+# Configuration for specific hooks
+default_language_version:
+  python: python3

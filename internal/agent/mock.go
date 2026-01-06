@@ -33,7 +33,7 @@ func (a *MockAgent) Detect() (bool, error) {
 }
 
 // Start simulates starting the agent
-func (a *MockAgent) Start(workDir string, program *tea.Program) error {
+func (a *MockAgent) Start(workDir string, program *tea.Program, cols, rows int) error {
 	if a.running {
 		return fmt.Errorf("agent already running")
 	}
@@ -54,7 +54,7 @@ func (a *MockAgent) Start(workDir string, program *tea.Program) error {
 		// Simulate some startup output
 		a.program.Send(messages.AgentOutputMsg{
 			AgentName: a.name,
-			Output:    fmt.Sprintf("\n[Mock Agent Started - Test Mode]\n[Working directory: %s]\n\n", workDir),
+			Output:    fmt.Sprintf("\n[Mock Agent Started - Test Mode]\n[Working directory: %s]\n[Terminal size: %dx%d (cols x rows)]\n\n", workDir, cols, rows),
 		})
 
 		// After a moment, send ready message
@@ -150,5 +150,15 @@ func (a *MockAgent) Stop() error {
 		})
 	}
 
+	return nil
+}
+
+// Resize simulates resizing the terminal
+func (a *MockAgent) Resize(cols, rows int) error {
+	if !a.running {
+		return fmt.Errorf("agent not running")
+	}
+	// Mock agent doesn't need to do anything for resize
+	// In a real implementation this would notify the PTY
 	return nil
 }

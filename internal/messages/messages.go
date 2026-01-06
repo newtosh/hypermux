@@ -83,6 +83,9 @@ type FocusPaneMsg struct {
 // QuitTimeoutMsg is sent when quit confirmation times out
 type QuitTimeoutMsg struct{}
 
+// ChordTimeoutMsg is sent when chord mode times out
+type ChordTimeoutMsg struct{}
+
 // Workspace messages
 
 // WorkspaceCreatedMsg is sent when an ephemeral workspace is created
@@ -154,3 +157,23 @@ type OpenDiffViewerMsg struct {
 	WorkspaceID string
 }
 
+// WorkspaceSyncRequestMsg requests sync for specific workspace(s)
+type WorkspaceSyncRequestMsg struct {
+	OriginWorkspaceID  string   // Which workspace triggered the change
+	TargetWorkspaceIDs []string // Which workspaces to sync (empty = all except origin)
+	ChangedFiles       []string // Files changed in source
+}
+
+// WorkspaceSyncCompletedMsg is sent after sync completes
+type WorkspaceSyncCompletedMsg struct {
+	WorkspaceID   string
+	FilesUpdated  []string
+	ConflictFiles []string // Files blocked due to conflicts
+}
+
+// WorkspaceConflictMsg updates UI about conflicts
+type WorkspaceConflictMsg struct {
+	WorkspaceID   string
+	ConflictCount int
+	ConflictFiles []string
+}

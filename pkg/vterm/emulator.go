@@ -230,3 +230,9 @@ func (e *Emulator) Clear() {
 	// Create a new terminal with the same dimensions
 	e.term = vt10x.New(vt10x.WithSize(e.width, e.height))
 }
+
+// GetCursor returns the current cursor position
+func (e *Emulator) GetCursor() (x, y int) {
+	cursor := e.term.Cursor()
+	return cursor.X, cursor.Y
+}

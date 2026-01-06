@@ -166,7 +166,7 @@ func (w *Watcher) GetStats() WatcherStats {
 func (w *Watcher) GetChanges() []FileChange {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	
+
 	// Return a copy to avoid race conditions
 	result := make([]FileChange, len(w.lastChanges))
 	copy(result, w.lastChanges)
@@ -183,7 +183,7 @@ func (w *Watcher) SetInterval(interval time.Duration) {
 	w.mu.Lock()
 	w.interval = interval
 	w.mu.Unlock()
-	
+
 	// Restart if running to apply new interval
 	if w.running {
 		w.Stop()
@@ -204,7 +204,7 @@ func countFileLines(path string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	
+
 	lines := 1
 	for _, b := range content {
 		if b == '\n' {

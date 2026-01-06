@@ -1,0 +1,85 @@
+# golangci-lint configuration for HyperMux
+
+run:
+  timeout: 5m
+  tests: true
+  build-tags: []
+
+linters:
+  enable:
+    - errcheck       # Check for unchecked errors
+    - gosimple       # Suggest code simplifications
+    - govet          # Reports suspicious constructs
+    - ineffassign    # Detect ineffectual assignments
+    - staticcheck    # Advanced static analysis
+    - typecheck      # Type checks
+    - unused         # Check for unused code
+    - gofmt          # Check if code is formatted
+    - goimports      # Check if imports are organized
+    - misspell       # Check for misspelled English words
+    - revive         # Fast, configurable, extensible linter
+    - gosec          # Security issues
+    - gocritic       # Opinionated checks
+    - gocyclo        # Cyclomatic complexity
+    - dupl           # Code duplication
+    - unconvert      # Unnecessary type conversions
+    - prealloc       # Slice preallocation
+    - stylecheck     # Replacement for golint
+
+linters-settings:
+  errcheck:
+    check-type-assertions: true
+    check-blank: true
+
+  govet:
+    check-shadowing: true
+
+  gocyclo:
+    min-complexity: 15
+
+  dupl:
+    threshold: 100
+
+  misspell:
+    locale: US
+
+  revive:
+    rules:
+      - name: exported
+        severity: warning
+        disabled: false
+      - name: unexported-return
+        severity: warning
+        disabled: false
+      - name: indent-error-flow
+        severity: warning
+        disabled: false
+
+  gosec:
+    excludes:
+      - G204  # Allow subprocess with variable command
+      - G304  # Allow file path from variable (needed for workspace)
+
+issues:
+  exclude-rules:
+    # Exclude some linters from running on tests files
+    - path: _test\.go
+      linters:
+        - gocyclo
+        - errcheck
+        - dupl
+        - gosec
+
+    # Exclude linting issues with generated code
+    - path: pkg/vterm/
+      linters:
+        - stylecheck
+        - revive
+
+  max-same-issues: 0
+  max-issues-per-linter: 0
+
+output:
+  format: colored-line-number
+  print-issued-lines: true
+  print-linter-name: true

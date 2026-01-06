@@ -15,7 +15,18 @@
       "Bash(git init)",
       "Bash(git add:*)",
       "Bash(git commit:*)",
-      "Bash(git reset:*)"
+      "Bash(git reset:*)",
+      "Bash(codex --help:*)",
+      "WebSearch",
+      "Bash(go doc:*)",
+      "Bash(make build:*)",
+      "Bash(git push)",
+      "Bash(./hypermux:*)",
+      "Bash(DEBUG=1 ./hypermux:*)",
+      "Bash(copilot --version:*)",
+      "Bash(copilot explain:*)",
+      "Bash(copilot:*)",
+      "Bash(TERM=dumb timeout 3 copilot:*)"
     ]
   }
 }

@@ -76,16 +76,22 @@ func DefaultConfig() Config {
 
 // EphemeralWorkspace manages an isolated temporary directory for an agent
 type EphemeralWorkspace struct {
-	ID         string            // Unique workspace identifier
-	SourceDir  string            // Original source directory
-	WorkDir    string            // Temporary workspace directory
-	AgentName  string            // Name of the agent using this workspace
-	Config     Config            // Workspace configuration
-	ignore     *IgnorePatterns   // Ignore patterns
-	fileStates map[string]*FileState // Current file states (relPath -> state)
-	mu         sync.RWMutex      // Protects fileStates
-	created    time.Time         // When workspace was created
+	ID             string                // Unique workspace identifier
+	SourceDir      string                // Original source directory
+	WorkDir        string                // Temporary workspace directory
+	AgentName      string                // Name of the agent using this workspace
+	Config         Config                // Workspace configuration
+	ignore         *IgnorePatterns       // Ignore patterns
+	fileStates     map[string]*FileState // Current file states (relPath -> state)
+	mu             sync.RWMutex          // Protects fileStates
+	created        time.Time             // When workspace was created
 	sourceSnapshot map[string]*FileState // Snapshot of source files at creation time
+
+	// Sync-related fields
+	syncInProgress bool            // Prevents watcher false positives during sync
+	conflictFiles  map[string]bool // relPath -> true for conflicting files
+	lastSyncTime   time.Time       // When workspace was last synced
+	syncMu         sync.RWMutex    // Protects sync state
 }
 
 // NewEphemeralWorkspace creates a new ephemeral workspace
@@ -120,6 +126,7 @@ func NewEphemeralWorkspace(sourceDir, agentName string, config Config) (*Ephemer
 		fileStates:     make(map[string]*FileState),
 		created:        time.Now(),
 		sourceSnapshot: make(map[string]*FileState),
+		conflictFiles:  make(map[string]bool),
 	}
 
 	// Copy source files to workspace
@@ -478,4 +485,164 @@ func (ws *EphemeralWorkspace) GetChangedFiles() []FileChange {
 		return nil
 	}
 	return changes
+}
+
+// Sync-related methods
+
+// SetSyncInProgress sets the sync in progress flag
+func (ws *EphemeralWorkspace) SetSyncInProgress(inProgress bool) {
+	ws.syncMu.Lock()
+	defer ws.syncMu.Unlock()
+	ws.syncInProgress = inProgress
+}
+
+// IsSyncInProgress returns whether a sync is currently in progress
+func (ws *EphemeralWorkspace) IsSyncInProgress() bool {
+	ws.syncMu.RLock()
+	defer ws.syncMu.RUnlock()
+	return ws.syncInProgress
+}
+
+// AddConflict adds a file to the conflicts list
+func (ws *EphemeralWorkspace) AddConflict(relPath string) {
+	ws.syncMu.Lock()
+	defer ws.syncMu.Unlock()
+	ws.conflictFiles[relPath] = true
+	logDebug("Added conflict: %s", relPath)
+}
+
+// RemoveConflict removes a file from the conflicts list
+func (ws *EphemeralWorkspace) RemoveConflict(relPath string) {
+	ws.syncMu.Lock()
+	defer ws.syncMu.Unlock()
+	delete(ws.conflictFiles, relPath)
+	logDebug("Removed conflict: %s", relPath)
+}
+
+// HasConflict returns whether a file has a conflict
+func (ws *EphemeralWorkspace) HasConflict(relPath string) bool {
+	ws.syncMu.RLock()
+	defer ws.syncMu.RUnlock()
+	return ws.conflictFiles[relPath]
+}
+
+// GetConflicts returns the list of conflicting files
+func (ws *EphemeralWorkspace) GetConflicts() []string {
+	ws.syncMu.RLock()
+	defer ws.syncMu.RUnlock()
+
+	conflicts := make([]string, 0, len(ws.conflictFiles))
+	for relPath := range ws.conflictFiles {
+		conflicts = append(conflicts, relPath)
+	}
+	return conflicts
+}
+
+// GetConflictCount returns the number of conflicting files
+func (ws *EphemeralWorkspace) GetConflictCount() int {
+	ws.syncMu.RLock()
+	defer ws.syncMu.RUnlock()
+	return len(ws.conflictFiles)
+}
+
+// hasWorkspaceChanges checks if a file has uncommitted changes (used internally by sync manager)
+func (ws *EphemeralWorkspace) hasWorkspaceChanges(relPath string) bool {
+	ws.mu.RLock()
+	defer ws.mu.RUnlock()
+
+	// Get current workspace file state
+	workspaceState, workspaceExists := ws.fileStates[relPath]
+
+	// Get source snapshot state
+	sourceState, sourceExists := ws.sourceSnapshot[relPath]
+
+	// File exists in workspace but not in source snapshot (new file)
+	if workspaceExists && !sourceExists {
+		return true
+	}
+
+	// File deleted in workspace (exists in snapshot but not in workspace)
+	if !workspaceExists && sourceExists {
+		return true
+	}
+
+	// Both exist - check if modified
+	if workspaceExists && sourceExists {
+		// Compare modification times and sizes
+		if workspaceState.ModTime != sourceState.ModTime || workspaceState.Size != sourceState.Size {
+			return true
+		}
+	}
+
+	// No changes detected
+	return false
+}
+
+// SyncFromSource synchronizes specific files from source directory to workspace
+func (ws *EphemeralWorkspace) SyncFromSource(files []string) error {
+	logDebug("Syncing %d files from source to workspace %s", len(files), ws.ID)
+
+	for _, relPath := range files {
+		sourcePath := filepath.Join(ws.SourceDir, relPath)
+		workPath := filepath.Join(ws.WorkDir, relPath)
+
+		// Check if source file exists
+		sourceInfo, err := os.Stat(sourcePath)
+		if err != nil {
+			if os.IsNotExist(err) {
+				// Source file was deleted, remove from workspace
+				if err := os.Remove(workPath); err != nil && !os.IsNotExist(err) {
+					logDebug("Error removing %s: %v", relPath, err)
+					return fmt.Errorf("failed to remove %s: %w", relPath, err)
+				}
+				logDebug("Removed deleted file: %s", relPath)
+			} else {
+				return fmt.Errorf("failed to stat source file %s: %w", relPath, err)
+			}
+		} else {
+			// Copy source file to workspace
+			// Ensure parent directory exists
+			workDir := filepath.Dir(workPath)
+			if err := os.MkdirAll(workDir, 0755); err != nil {
+				return fmt.Errorf("failed to create directory %s: %w", workDir, err)
+			}
+
+			// Copy file (atomic operation: write to temp, then rename)
+			tempPath := workPath + ".tmp"
+			if err := copyFile(sourcePath, tempPath, sourceInfo.Mode()); err != nil {
+				return fmt.Errorf("failed to copy %s: %w", relPath, err)
+			}
+
+			if err := os.Rename(tempPath, workPath); err != nil {
+				os.Remove(tempPath) // Clean up temp file
+				return fmt.Errorf("failed to rename %s: %w", relPath, err)
+			}
+
+			logDebug("Synced file: %s", relPath)
+		}
+
+		// Update source snapshot for this file
+		ws.mu.Lock()
+		if sourceInfo != nil {
+			ws.sourceSnapshot[relPath] = &FileState{
+				RelPath:     relPath,
+				ModTime:     sourceInfo.ModTime(),
+				Size:        sourceInfo.Size(),
+				IsDir:       sourceInfo.IsDir(),
+				SourceMTime: sourceInfo.ModTime(),
+			}
+		} else {
+			// File was deleted, remove from snapshot
+			delete(ws.sourceSnapshot, relPath)
+		}
+		ws.mu.Unlock()
+	}
+
+	// Update last sync time
+	ws.syncMu.Lock()
+	ws.lastSyncTime = time.Now()
+	ws.syncMu.Unlock()
+
+	logDebug("Sync completed for workspace %s", ws.ID)
+	return nil
 }

@@ -1,19 +1,81 @@
 package agent
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/creack/pty"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/creack/pty"
 	"github.com/jonn/hypermux/internal/messages"
 	"github.com/jonn/hypermux/pkg/vterm"
 )
+
+// enhancePathForNode adds nvm and common node installation paths to PATH
+// This helps find npm-installed CLIs like codex, copilot, etc.
+func enhancePathForNode() []string {
+	env := os.Environ()
+	pathVar := os.Getenv("PATH")
+
+	// Collect additional paths to check
+	additionalPaths := []string{}
+
+	// Check for nvm installation
+	if nvmDir := os.Getenv("NVM_DIR"); nvmDir != "" {
+		// Add current nvm node version bin directory
+		if currentNodePath := os.Getenv("NVM_BIN"); currentNodePath != "" {
+			additionalPaths = append(additionalPaths, currentNodePath)
+		}
+		// Also try to find the default/current symlink
+		defaultBin := filepath.Join(nvmDir, "versions", "node", "default", "bin")
+		if _, err := os.Stat(defaultBin); err == nil {
+			additionalPaths = append(additionalPaths, defaultBin)
+		}
+	} else {
+		// Fallback: check common nvm location
+		homeDir, err := os.UserHomeDir()
+		if err == nil {
+			nvmDefaultBin := filepath.Join(homeDir, ".nvm", "versions", "node", "default", "bin")
+			if _, err := os.Stat(nvmDefaultBin); err == nil {
+				additionalPaths = append(additionalPaths, nvmDefaultBin)
+			}
+		}
+	}
+
+	// Check for system-wide node installation
+	commonPaths := []string{
+		"/usr/local/bin",
+		"/opt/homebrew/bin", // macOS Apple Silicon
+		"/usr/bin",
+	}
+	for _, p := range commonPaths {
+		if _, err := os.Stat(p); err == nil {
+			additionalPaths = append(additionalPaths, p)
+		}
+	}
+
+	// Prepend additional paths to PATH
+	if len(additionalPaths) > 0 {
+		newPath := strings.Join(additionalPaths, string(os.PathListSeparator)) + string(os.PathListSeparator) + pathVar
+		// Update environment with new PATH
+		for i, e := range env {
+			if strings.HasPrefix(e, "PATH=") {
+				env[i] = "PATH=" + newPath
+				return env
+			}
+		}
+		// PATH not found, append it
+		env = append(env, "PATH="+newPath)
+	}
+
+	return env
+}
 
 // debug flag set by environment variable
 var debugMode bool
@@ -44,9 +106,10 @@ func logDebug(format string, args ...interface{}) {
 type Agent interface {
 	Name() string
 	Detect() (bool, error)
-	Start(workDir string, program *tea.Program) error
+	Start(workDir string, program *tea.Program, cols, rows int) error
 	SendInput(input string) error
-	SendRawInput(input []byte) error  // For sending raw bytes (like Ctrl+C)
+	SendRawInput(input []byte) error // For sending raw bytes (like Ctrl+C)
+	Resize(cols, rows int) error     // Resize the PTY
 	Stop() error
 }
 
@@ -59,10 +122,10 @@ type ClaudeAgent struct {
 	program        *tea.Program
 	running        bool
 	vterm          *vterm.Emulator // Virtual terminal emulator
-	lastContent    string           // Last screen content sent (for change detection)
-	lastUpdateTime time.Time        // Last time we sent an update (for throttling)
-	outputBuffer   string           // Cumulative output for readiness detection
-	readinessSent  bool             // Track if we've sent readiness signal
+	lastContent    string          // Last screen content sent (for change detection)
+	lastUpdateTime time.Time       // Last time we sent an update (for throttling)
+	outputBuffer   string          // Cumulative output for readiness detection
+	readinessSent  bool            // Track if we've sent readiness signal
 }
 
 // NewClaudeAgent creates a new Claude agent
@@ -87,7 +150,7 @@ func (a *ClaudeAgent) Detect() (bool, error) {
 }
 
 // Start launches the Claude Code CLI
-func (a *ClaudeAgent) Start(workDir string, program *tea.Program) error {
+func (a *ClaudeAgent) Start(workDir string, program *tea.Program, cols, rows int) error {
 	if a.running {
 		return fmt.Errorf("agent already running")
 	}
@@ -95,29 +158,42 @@ func (a *ClaudeAgent) Start(workDir string, program *tea.Program) error {
 	a.workDir = workDir
 	a.program = program
 
-	// Create virtual terminal emulator (120x200 = width x height)
-	// Large height to capture scrollback and full Claude Code conversation
-	a.vterm = vterm.New(120, 200)
+	// Use provided dimensions, with sensible defaults
+	if cols <= 0 {
+		cols = 80
+	}
+	if rows <= 0 {
+		rows = 24
+	}
+
+	// Create virtual terminal emulator with pane dimensions
+	// Use larger height to capture scrollback
+	if rows < 100 {
+		rows = 200 // Preserve scrollback buffer
+	}
+	a.vterm = vterm.New(cols, rows)
 
 	// Create command
 	a.cmd = exec.Command("claude")
 	a.cmd.Dir = workDir
+	a.cmd.Env = enhancePathForNode()
 
 	// Start with PTY
 	ptmx, err := pty.Start(a.cmd)
 	if err != nil {
-		return fmt.Errorf("failed to start Claude: %w", err)
+		return fmt.Errorf("failed to start Claude CLI (command: 'claude' in %s): %w", workDir, err)
 	}
 	a.pty = ptmx
 
 	// Set PTY window size to match VT emulator
 	err = pty.Setsize(a.pty, &pty.Winsize{
-		Rows: 200,
-		Cols: 120,
+		Rows: uint16(rows),
+		Cols: uint16(cols),
 	})
 	if err != nil {
 		logDebug("[Start] Warning: failed to set PTY size: %v", err)
 	}
+	logDebug("[Start] Set PTY size to %dx%d (cols x rows)", cols, rows)
 
 	a.running = true
 	logDebug("[Start] Agent started successfully")
@@ -175,7 +251,7 @@ func (a *ClaudeAgent) readOutput() {
 	buf := make([]byte, 4096)
 	// Throttle updates: minimum 50ms between screen refreshes
 	const minUpdateInterval = 50 * time.Millisecond
-	
+
 	for {
 		n, err := a.pty.Read(buf)
 		if err != nil {
@@ -229,7 +305,7 @@ func (a *ClaudeAgent) readOutput() {
 			if currentContent != a.lastContent {
 				a.lastContent = currentContent
 				a.lastUpdateTime = now
-				
+
 				logDebug("[readOutput] Screen refresh (%d chars)", len(currentContent))
 				a.program.Send(messages.AgentScreenRefreshMsg{
 					AgentName: a.name,
@@ -427,6 +503,39 @@ func (a *ClaudeAgent) Stop() error {
 	return nil
 }
 
+// Resize changes the PTY window size dynamically
+func (a *ClaudeAgent) Resize(cols, rows int) error {
+	if !a.running || a.pty == nil {
+		return fmt.Errorf("agent not running")
+	}
+
+	// Ensure sensible dimensions
+	if cols <= 0 {
+		cols = 80
+	}
+	if rows <= 0 {
+		rows = 24
+	}
+
+	// Resize the PTY
+	err := pty.Setsize(a.pty, &pty.Winsize{
+		Rows: uint16(rows),
+		Cols: uint16(cols),
+	})
+	if err != nil {
+		logDebug("[Resize] Failed to resize PTY to %dx%d: %v", cols, rows, err)
+		return fmt.Errorf("failed to resize PTY: %w", err)
+	}
+
+	// Resize the virtual terminal emulator
+	if a.vterm != nil {
+		a.vterm.Resize(cols, rows)
+	}
+
+	logDebug("[Resize] Successfully resized PTY and VT to %dx%d (cols x rows)", cols, rows)
+	return nil
+}
+
 // CopilotAgent manages a GitHub Copilot CLI instance
 type CopilotAgent struct {
 	name           string
@@ -436,10 +545,10 @@ type CopilotAgent struct {
 	program        *tea.Program
 	running        bool
 	vterm          *vterm.Emulator // Virtual terminal emulator
-	lastContent    string           // Last screen content sent (for change detection)
-	lastUpdateTime time.Time        // Last time we sent an update (for throttling)
-	outputBuffer   string           // Cumulative output for readiness detection
-	readinessSent  bool             // Track if we've sent readiness signal
+	lastContent    string          // Last screen content sent (for change detection)
+	lastUpdateTime time.Time       // Last time we sent an update (for throttling)
+	outputBuffer   string          // Cumulative output for readiness detection
+	readinessSent  bool            // Track if we've sent readiness signal
 }
 
 // NewCopilotAgent creates a new GitHub Copilot CLI agent
@@ -464,7 +573,7 @@ func (a *CopilotAgent) Detect() (bool, error) {
 }
 
 // Start launches the GitHub Copilot CLI
-func (a *CopilotAgent) Start(workDir string, program *tea.Program) error {
+func (a *CopilotAgent) Start(workDir string, program *tea.Program, cols, rows int) error {
 	if a.running {
 		return fmt.Errorf("agent already running")
 	}
@@ -472,29 +581,56 @@ func (a *CopilotAgent) Start(workDir string, program *tea.Program) error {
 	a.workDir = workDir
 	a.program = program
 
-	// Create virtual terminal emulator (120x200 = width x height)
-	// Large height to capture scrollback and full Copilot CLI conversation
-	a.vterm = vterm.New(120, 200)
+	// Use provided dimensions, with sensible defaults
+	if cols <= 0 {
+		cols = 80
+	}
+	if rows <= 0 {
+		rows = 24
+	}
+
+	// Create virtual terminal emulator with pane dimensions
+	// Use larger height to capture scrollback
+	if rows < 100 {
+		rows = 200 // Preserve scrollback buffer
+	}
+	a.vterm = vterm.New(cols, rows)
 
 	// Create command
 	a.cmd = exec.Command("copilot")
 	a.cmd.Dir = workDir
+	// Copilot needs a real TERM value to run in interactive mode
+	// Unlike Codex, it checks for interactive terminal, so we use xterm
+	env := enhancePathForNode()
+	hasTerm := false
+	for i, e := range env {
+		if strings.HasPrefix(e, "TERM=") {
+			env[i] = "TERM=xterm-256color"
+			hasTerm = true
+			break
+		}
+	}
+	if !hasTerm {
+		env = append(env, "TERM=xterm-256color")
+	}
+	a.cmd.Env = env
 
 	// Start with PTY
 	ptmx, err := pty.Start(a.cmd)
 	if err != nil {
-		return fmt.Errorf("failed to start Copilot CLI: %w", err)
+		return fmt.Errorf("failed to start Copilot CLI (command: 'copilot' in %s): %w", workDir, err)
 	}
 	a.pty = ptmx
 
 	// Set PTY window size to match VT emulator
 	err = pty.Setsize(a.pty, &pty.Winsize{
-		Rows: 200,
-		Cols: 120,
+		Rows: uint16(rows),
+		Cols: uint16(cols),
 	})
 	if err != nil {
 		logDebug("[CopilotAgent Start] Warning: failed to set PTY size: %v", err)
 	}
+	logDebug("[CopilotAgent Start] Set PTY size to %dx%d (cols x rows)", cols, rows)
 
 	a.running = true
 	logDebug("[CopilotAgent Start] Agent started successfully")
@@ -605,7 +741,7 @@ func (a *CopilotAgent) readOutput() {
 			if currentContent != a.lastContent {
 				a.lastContent = currentContent
 				a.lastUpdateTime = now
-				
+
 				logDebug("[CopilotAgent readOutput] Screen refresh (%d chars)", len(currentContent))
 				a.program.Send(messages.AgentScreenRefreshMsg{
 					AgentName: a.name,
@@ -744,6 +880,39 @@ func (a *CopilotAgent) Stop() error {
 	return nil
 }
 
+// Resize changes the PTY window size dynamically
+func (a *CopilotAgent) Resize(cols, rows int) error {
+	if !a.running || a.pty == nil {
+		return fmt.Errorf("agent not running")
+	}
+
+	// Ensure sensible dimensions
+	if cols <= 0 {
+		cols = 80
+	}
+	if rows <= 0 {
+		rows = 24
+	}
+
+	// Resize the PTY
+	err := pty.Setsize(a.pty, &pty.Winsize{
+		Rows: uint16(rows),
+		Cols: uint16(cols),
+	})
+	if err != nil {
+		logDebug("[CopilotAgent Resize] Failed to resize PTY to %dx%d: %v", cols, rows, err)
+		return fmt.Errorf("failed to resize PTY: %w", err)
+	}
+
+	// Resize the virtual terminal emulator
+	if a.vterm != nil {
+		a.vterm.Resize(cols, rows)
+	}
+
+	logDebug("[CopilotAgent Resize] Successfully resized PTY and VT to %dx%d (cols x rows)", cols, rows)
+	return nil
+}
+
 // CodexAgent manages an OpenAI Codex CLI instance
 type CodexAgent struct {
 	name           string
@@ -753,10 +922,10 @@ type CodexAgent struct {
 	program        *tea.Program
 	running        bool
 	vterm          *vterm.Emulator // Virtual terminal emulator
-	lastContent    string           // Last screen content sent (for change detection)
-	lastUpdateTime time.Time        // Last time we sent an update (for throttling)
-	outputBuffer   string           // Cumulative output for readiness detection
-	readinessSent  bool             // Track if we've sent readiness signal
+	lastContent    string          // Last screen content sent (for change detection)
+	lastUpdateTime time.Time       // Last time we sent an update (for throttling)
+	outputBuffer   string          // Cumulative output for readiness detection
+	readinessSent  bool            // Track if we've sent readiness signal
 }
 
 // NewCodexAgent creates a new OpenAI Codex CLI agent
@@ -781,7 +950,7 @@ func (a *CodexAgent) Detect() (bool, error) {
 }
 
 // Start launches the OpenAI Codex CLI
-func (a *CodexAgent) Start(workDir string, program *tea.Program) error {
+func (a *CodexAgent) Start(workDir string, program *tea.Program, cols, rows int) error {
 	if a.running {
 		return fmt.Errorf("agent already running")
 	}
@@ -789,29 +958,55 @@ func (a *CodexAgent) Start(workDir string, program *tea.Program) error {
 	a.workDir = workDir
 	a.program = program
 
-	// Create virtual terminal emulator (120x200 = width x height)
-	// Large height to capture scrollback and full Codex CLI conversation
-	a.vterm = vterm.New(120, 200)
+	// Use provided dimensions, with sensible defaults
+	if cols <= 0 {
+		cols = 80
+	}
+	if rows <= 0 {
+		rows = 24
+	}
+
+	// Create virtual terminal emulator with pane dimensions
+	// Use larger height to capture scrollback
+	if rows < 100 {
+		rows = 200 // Preserve scrollback buffer
+	}
+	a.vterm = vterm.New(cols, rows)
 
 	// Create command
 	a.cmd = exec.Command("codex")
 	a.cmd.Dir = workDir
+	env := enhancePathForNode()
+	// Set TERM=dumb to avoid terminal cursor position errors
+	hasTerm := false
+	for i, e := range env {
+		if strings.HasPrefix(e, "TERM=") {
+			env[i] = "TERM=dumb"
+			hasTerm = true
+			break
+		}
+	}
+	if !hasTerm {
+		env = append(env, "TERM=dumb")
+	}
+	a.cmd.Env = env
 
 	// Start with PTY
 	ptmx, err := pty.Start(a.cmd)
 	if err != nil {
-		return fmt.Errorf("failed to start Codex CLI: %w", err)
+		return fmt.Errorf("failed to start Codex CLI (command: 'codex' in %s): %w", workDir, err)
 	}
 	a.pty = ptmx
 
 	// Set PTY window size to match VT emulator
 	err = pty.Setsize(a.pty, &pty.Winsize{
-		Rows: 200,
-		Cols: 120,
+		Rows: uint16(rows),
+		Cols: uint16(cols),
 	})
 	if err != nil {
 		logDebug("[CodexAgent Start] Warning: failed to set PTY size: %v", err)
 	}
+	logDebug("[CodexAgent Start] Set PTY size to %dx%d (cols x rows)", cols, rows)
 
 	a.running = true
 	logDebug("[CodexAgent Start] Agent started successfully")
@@ -868,22 +1063,57 @@ func (a *CodexAgent) readOutput() {
 	buf := make([]byte, 4096)
 	// Throttle updates: minimum 50ms between screen refreshes
 	const minUpdateInterval = 50 * time.Millisecond
-	
+
 	for {
 		n, err := a.pty.Read(buf)
 		if err != nil {
 			if err == io.EOF {
 				a.running = false
+
+				// Try to get actual exit code from process
+				exitCode := 0
+				if a.cmd.ProcessState != nil {
+					exitCode = a.cmd.ProcessState.ExitCode()
+					logDebug("[CodexAgent] Process exited with code: %d", exitCode)
+				}
+
+				// Get final output from buffer
+				finalOutput := a.vterm.GetContent()
+				logDebug("[CodexAgent] Final output (%d chars): %s", len(finalOutput), finalOutput)
+
+				if exitCode != 0 {
+					// Include the actual error output in the error message
+					errorMsg := fmt.Sprintf("process exited with code %d", exitCode)
+					if finalOutput != "" {
+						// Get last 500 chars of output to show relevant error context
+						maxLen := 500
+						if len(finalOutput) > maxLen {
+							errorMsg = fmt.Sprintf("%s\n\nLast output:\n%s", errorMsg, finalOutput[len(finalOutput)-maxLen:])
+						} else {
+							errorMsg = fmt.Sprintf("%s\n\nOutput:\n%s", errorMsg, finalOutput)
+						}
+					}
+					a.program.Send(messages.AgentErrorMsg{
+						AgentName: a.name,
+						Error:     fmt.Errorf("%s", errorMsg),
+					})
+					// Don't send completed status when there's an error
+					// AgentErrorMsg already sets StatusError
+				} else {
+					// Only send completed status on successful exit
+					a.program.Send(messages.AgentStatusChangedMsg{
+						AgentName: a.name,
+						Status:    messages.StatusCompleted,
+					})
+				}
+
 				a.program.Send(messages.AgentFinishedMsg{
 					AgentName: a.name,
-					ExitCode:  0,
-				})
-				a.program.Send(messages.AgentStatusChangedMsg{
-					AgentName: a.name,
-					Status:    messages.StatusCompleted,
+					ExitCode:  exitCode,
 				})
 				return
 			}
+			logDebug("[CodexAgent] Read error: %v", err)
 			a.program.Send(messages.AgentErrorMsg{
 				AgentName: a.name,
 				Error:     err,
@@ -894,6 +1124,24 @@ func (a *CodexAgent) readOutput() {
 		if n > 0 {
 			// Write raw output to virtual terminal (preserves ANSI sequences)
 			rawOutput := buf[:n]
+
+			// Log raw output for debugging
+			logLen := n
+			if logLen > 200 {
+				logLen = 200
+			}
+			logDebug("[CodexAgent] Raw output (%d bytes): %q", n, string(rawOutput[:logLen]))
+
+			// Check for cursor position query and respond
+			// When codex sends ESC[6n to query cursor position, respond with ESC[1;1R (row 1, col 1)
+			if bytes.Contains(rawOutput, []byte("\x1b[6n")) {
+				logDebug("[CodexAgent] Detected cursor position query, sending response")
+				// Respond with cursor at row 1, column 1
+				_, err := a.pty.Write([]byte("\x1b[1;1R"))
+				if err != nil {
+					logDebug("[CodexAgent] Error writing cursor position response: %v", err)
+				}
+			}
 
 			// Strip cursor visibility sequences to prevent cursor rendering
 			// This removes: ESC[?25h (show cursor) and ESC[?25l (hide cursor)
@@ -922,7 +1170,7 @@ func (a *CodexAgent) readOutput() {
 			if currentContent != a.lastContent {
 				a.lastContent = currentContent
 				a.lastUpdateTime = now
-				
+
 				logDebug("[CodexAgent readOutput] Screen refresh (%d chars)", len(currentContent))
 				a.program.Send(messages.AgentScreenRefreshMsg{
 					AgentName: a.name,
@@ -1041,5 +1289,38 @@ func (a *CodexAgent) Stop() error {
 		a.cmd.Process.Kill()
 	}
 
+	return nil
+}
+
+// Resize changes the PTY window size dynamically
+func (a *CodexAgent) Resize(cols, rows int) error {
+	if !a.running || a.pty == nil {
+		return fmt.Errorf("agent not running")
+	}
+
+	// Ensure sensible dimensions
+	if cols <= 0 {
+		cols = 80
+	}
+	if rows <= 0 {
+		rows = 24
+	}
+
+	// Resize the PTY
+	err := pty.Setsize(a.pty, &pty.Winsize{
+		Rows: uint16(rows),
+		Cols: uint16(cols),
+	})
+	if err != nil {
+		logDebug("[CodexAgent Resize] Failed to resize PTY to %dx%d: %v", cols, rows, err)
+		return fmt.Errorf("failed to resize PTY: %w", err)
+	}
+
+	// Resize the virtual terminal emulator
+	if a.vterm != nil {
+		a.vterm.Resize(cols, rows)
+	}
+
+	logDebug("[CodexAgent Resize] Successfully resized PTY and VT to %dx%d (cols x rows)", cols, rows)
 	return nil
 }

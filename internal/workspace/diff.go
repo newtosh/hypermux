@@ -22,10 +22,10 @@ type DiffResult struct {
 
 // DiffHunk represents a section of changes in a diff
 type DiffHunk struct {
-	OldStart int      // Starting line in original file
-	OldLines int      // Number of lines in original
-	NewStart int      // Starting line in new file
-	NewLines int      // Number of lines in new
+	OldStart int // Starting line in original file
+	OldLines int // Number of lines in original
+	NewStart int // Starting line in new file
+	NewLines int // Number of lines in new
 	Lines    []DiffLine
 }
 
@@ -172,16 +172,16 @@ func (dc *DiffComputer) computeLineDiff(sourcePath, workPath string) ([]DiffHunk
 func simpleDiff(oldLines, newLines []string) ([]DiffHunk, int, int) {
 	// Use Myers diff algorithm approximation
 	// For simplicity, we'll use a basic LCS-based approach
-	
+
 	lcs := longestCommonSubsequence(oldLines, newLines)
-	
+
 	var hunks []DiffHunk
 	var currentHunk *DiffHunk
-	
+
 	oldIdx, newIdx, lcsIdx := 0, 0, 0
 	added, removed := 0, 0
 	contextLines := 3 // Lines of context around changes
-	
+
 	for oldIdx < len(oldLines) || newIdx < len(newLines) {
 		// Check if current lines match LCS
 		var oldMatch, newMatch bool
@@ -193,7 +193,7 @@ func simpleDiff(oldLines, newLines []string) ([]DiffHunk, int, int) {
 				newMatch = true
 			}
 		}
-		
+
 		if oldMatch && newMatch {
 			// Both match - context line
 			if currentHunk != nil {
@@ -215,7 +215,7 @@ func simpleDiff(oldLines, newLines []string) ([]DiffHunk, int, int) {
 					NewStart: newIdx + 1,
 				}
 			}
-			
+
 			if !oldMatch && oldIdx < len(oldLines) {
 				// Line removed from old
 				currentHunk.Lines = append(currentHunk.Lines, DiffLine{
@@ -236,7 +236,7 @@ func simpleDiff(oldLines, newLines []string) ([]DiffHunk, int, int) {
 				newIdx++
 			}
 		}
-		
+
 		// Close hunk if we've had enough context after changes
 		if currentHunk != nil && oldMatch && newMatch {
 			contextCount := 0
@@ -249,25 +249,25 @@ func simpleDiff(oldLines, newLines []string) ([]DiffHunk, int, int) {
 			}
 		}
 	}
-	
+
 	// Close final hunk
 	if currentHunk != nil {
 		hunks = append(hunks, *currentHunk)
 	}
-	
+
 	return hunks, added, removed
 }
 
 // longestCommonSubsequence finds the LCS of two string slices
 func longestCommonSubsequence(a, b []string) []string {
 	m, n := len(a), len(b)
-	
+
 	// Create DP table
 	dp := make([][]int, m+1)
 	for i := range dp {
 		dp[i] = make([]int, n+1)
 	}
-	
+
 	// Fill DP table
 	for i := 1; i <= m; i++ {
 		for j := 1; j <= n; j++ {
@@ -278,7 +278,7 @@ func longestCommonSubsequence(a, b []string) []string {
 			}
 		}
 	}
-	
+
 	// Backtrack to find LCS
 	lcs := make([]string, 0, dp[m][n])
 	i, j := m, n
@@ -293,7 +293,7 @@ func longestCommonSubsequence(a, b []string) []string {
 			j--
 		}
 	}
-	
+
 	return lcs
 }
 

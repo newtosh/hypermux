@@ -47,7 +47,7 @@
    - Creates mock workspace with CONTRIBUTING.md and README.md
    - Auto-detects changes and computes diffs
    - Opens diff viewer ready for interaction
-   - Progress indicators show each step (🚀 ✓ ❌ ⚠)
+   - Progress indicators show each step (       )
 
 3. **Mock Workspace Creation**
    - Creates ephemeral workspace from empty temp directory

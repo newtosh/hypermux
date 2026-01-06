@@ -12,19 +12,20 @@ type Tab int
 
 const (
 	TabNavigation Tab = iota
+	TabChordMode
 	TabCommands
 	TabActions
 	TabWorkspace
 )
 
-var tabNames = []string{"Navigation", "Commands", "Actions", "Workspace"}
+var tabNames = []string{"Navigation", "Chord Mode", "Commands", "Actions", "Workspace"}
 
 // Model represents the help modal component
 type Model struct {
-	active    bool
+	active     bool
 	currentTab Tab
-	width     int
-	height    int
+	width      int
+	height     int
 }
 
 // New creates a new help model
@@ -176,8 +177,10 @@ func (m Model) renderTabContent(width int) string {
 		lines = append(lines, sectionStyle.Render("Focus & Movement"))
 		lines = append(lines, "")
 		lines = append(lines, renderEntry("Tab", "Toggle focus between input and pane"))
-		lines = append(lines, renderEntry("Esc", "Return to input / Exit command mode"))
-		lines = append(lines, renderEntry("j / k", "Scroll pane up/down (when pane focused)"))
+		lines = append(lines, renderEntry("Esc", "Return to input / Exit modes"))
+		lines = append(lines, renderEntry("Ctrl+Left/Right", "Switch between panes"))
+		lines = append(lines, renderEntry("Cmd+Left/Right", "Switch between panes (macOS)"))
+		lines = append(lines, renderEntry("j / k", "Scroll line up/down (pane focused)"))
 		lines = append(lines, renderEntry("Ctrl+D / Ctrl+U", "Page down/up in pane"))
 		lines = append(lines, "")
 		lines = append(lines, sectionStyle.Render("History"))
@@ -185,14 +188,52 @@ func (m Model) renderTabContent(width int) string {
 		lines = append(lines, renderEntry("Up / Down", "Navigate prompt/command history"))
 		lines = append(lines, descStyle.Render("  (Separate history for prompts and commands)"))
 
+	case TabChordMode:
+		lines = append(lines, sectionStyle.Render("Chord Mode (Ctrl+B prefix, tmux-style)"))
+		lines = append(lines, "")
+		lines = append(lines, renderEntry("Ctrl+B (Cmd+B)", "Enter chord mode (2 second timeout)"))
+		lines = append(lines, renderEntry("Ctrl+B, m", "Maximize/minimize focused pane"))
+		lines = append(lines, renderEntry("Ctrl+B, l", "Toggle link for focused pane"))
+		lines = append(lines, renderEntry("Ctrl+B, L", "Toggle link for ALL panes"))
+		lines = append(lines, renderEntry("Ctrl+B, S", "Toggle scroll mode"))
+		lines = append(lines, renderEntry("Ctrl+B, n", "Toggle nav mode"))
+		lines = append(lines, "")
+		lines = append(lines, sectionStyle.Render("Nav Mode (Vim-Style Pane Switching)"))
+		lines = append(lines, "")
+		lines = append(lines, renderEntry("Ctrl+B, n", "Enter nav mode"))
+		lines = append(lines, renderEntry("Esc", "Exit nav mode"))
+		lines = append(lines, renderEntry("h / l", "Switch to previous / next pane"))
+		lines = append(lines, renderEntry("←/→ arrows", "Switch to previous / next pane"))
+		lines = append(lines, descStyle.Render("  Green border indicates nav mode is active"))
+		lines = append(lines, "")
+		lines = append(lines, sectionStyle.Render("Scroll Mode (View Output History)"))
+		lines = append(lines, "")
+		lines = append(lines, renderEntry("Ctrl+B, S", "Enter/exit scroll mode"))
+		lines = append(lines, renderEntry("g / G", "Jump to top / bottom"))
+		lines = append(lines, renderEntry("j / k", "Scroll line down / up"))
+		lines = append(lines, renderEntry("h / l", "Page scroll (5 lines)"))
+		lines = append(lines, renderEntry("←/→ arrows", "Page scroll (5 lines)"))
+		lines = append(lines, descStyle.Render("  Yellow border indicates scroll mode is active"))
+		lines = append(lines, "")
+		lines = append(lines, sectionStyle.Render("Pane Linking"))
+		lines = append(lines, "")
+		lines = append(lines, descStyle.Render("Control which panes receive global prompts:"))
+		lines = append(lines, "")
+		lines = append(lines, renderEntry("Orange border", "Linked - receives prompts"))
+		lines = append(lines, renderEntry("Grey border", "Unlinked - ignores prompts"))
+		lines = append(lines, renderEntry("Blue border", "Active pane"))
+		lines = append(lines, renderEntry("Ctrl+B, l", "Toggle link for focused pane"))
+		lines = append(lines, renderEntry("Ctrl+B, L", "Toggle link for all panes"))
+
 	case TabCommands:
 		lines = append(lines, sectionStyle.Render("Command Mode (vim-style)"))
 		lines = append(lines, "")
 		lines = append(lines, renderEntry(":", "Enter command mode"))
-		lines = append(lines, renderEntry(":start", "Start the agent with ephemeral workspace"))
-		lines = append(lines, renderEntry(":stop", "Stop the agent and cleanup workspace"))
+		lines = append(lines, renderEntry(":start", "Start agent with ephemeral workspace"))
+		lines = append(lines, renderEntry(":stop", "Stop agent and cleanup workspace"))
 		lines = append(lines, renderEntry(":restart", "Restart agent with fresh workspace"))
 		lines = append(lines, renderEntry(":agent <name>", "Switch agent (claude, copilot, codex)"))
+		lines = append(lines, renderEntry(":default <name>", "Set default agent"))
 		lines = append(lines, renderEntry(":diff", "Show diff viewer for file changes"))
 		lines = append(lines, renderEntry(":apply", "Apply all pending changes"))
 		lines = append(lines, renderEntry(":drop", "Drop all pending changes"))
@@ -210,7 +251,6 @@ func (m Model) renderTabContent(width int) string {
 		lines = append(lines, "")
 		lines = append(lines, sectionStyle.Render("HyperMux Actions"))
 		lines = append(lines, "")
-		lines = append(lines, renderEntry("Ctrl+L", "Clear pane output"))
 		lines = append(lines, renderEntry("Ctrl+C", "Interrupt agent / Quit (in input)"))
 		lines = append(lines, renderEntry("Ctrl+Q", "Always quit HyperMux"))
 		lines = append(lines, renderEntry("?", "Toggle this help screen"))
