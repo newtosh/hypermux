@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -33,9 +34,10 @@ func logDebug(format string, args ...interface{}) {
 
 // Config represents the HyperMux configuration
 type Config struct {
-	DefaultAgent string `json:"defaultAgent"` // "claude" or "copilot"
-	SyncMode     string `json:"syncMode"`     // "manual" or "automatic" (default: "manual")
-	SyncNotify   bool   `json:"syncNotify"`   // Auto-notify agents (default: false for manual, true for auto)
+	DefaultAgent  string `json:"defaultAgent"`  // "claude", "copilot", "codex", or "cursor"
+	SyncMode      string `json:"syncMode"`      // "manual" or "automatic" (default: "manual")
+	SyncNotify    bool   `json:"syncNotify"`    // Auto-notify agents (default: false for manual, true for auto)
+	WorkspaceMode string `json:"workspaceMode"` // "ephemeral" or "persistent" (default: "ephemeral")
 }
 
 // getConfigFilePath returns the path to the config file
@@ -51,20 +53,37 @@ func getConfigFilePath() (string, error) {
 func loadConfig() *Config {
 	filePath, err := getConfigFilePath()
 	if err != nil {
-		return &Config{DefaultAgent: "claude"} // Default to Claude
+		return &Config{
+			DefaultAgent:  "claude",
+			WorkspaceMode: "ephemeral",
+		}
 	}
 
 	data, err := os.ReadFile(filePath)
 	if err != nil {
 		// Config doesn't exist, return default
-		return &Config{DefaultAgent: "claude"}
+		return &Config{
+			DefaultAgent:  "claude",
+			WorkspaceMode: "ephemeral",
+		}
 	}
 
 	var config Config
 	err = json.Unmarshal(data, &config)
 	if err != nil {
 		// Invalid config, return default
-		return &Config{DefaultAgent: "claude"}
+		return &Config{
+			DefaultAgent:  "claude",
+			WorkspaceMode: "ephemeral",
+		}
+	}
+
+	// Set defaults for fields not specified
+	if config.SyncMode == "" {
+		config.SyncMode = "manual"
+	}
+	if config.WorkspaceMode == "" {
+		config.WorkspaceMode = "ephemeral"
 	}
 
 	return &config
@@ -109,6 +128,7 @@ const (
 	AgentTypeClaude AgentType = iota
 	AgentTypeCopilot
 	AgentTypeCodex
+	AgentTypeCursor
 )
 
 // Model is the root application model
@@ -152,12 +172,13 @@ type Model struct {
 	scrollMode      bool         // Whether in scroll/navigation mode
 	navMode         bool         // Whether in nav mode for pane switching
 	showHelp        bool
-	pendingPrompt   string  // Prompt waiting for agent to be ready
+	pendingPrompts  map[int]string // Per-pane prompts waiting for agent readiness
 	testMode        bool    // Whether we're in test mode
 	devMode         bool    // Whether we're in dev mode (with mock workspace)
 	confirmingQuit  bool    // Whether we're waiting for quit confirmation
 	quitConfirmTime int64   // Timestamp when quit confirmation started
 	config          *Config // User configuration
+	resizeMu        sync.Mutex
 }
 
 // New creates a new application model
@@ -203,24 +224,31 @@ func New(testMode bool, projectDir string) Model {
 		availableAgents[AgentTypeClaude] = true
 		availableAgents[AgentTypeCopilot] = true
 		availableAgents[AgentTypeCodex] = true
+		availableAgents[AgentTypeCursor] = true
 		selectedAgent = AgentTypeClaude
 	} else {
 		// Check for available agents
 		claudeAgent := agent.NewClaudeAgent()
 		copilotAgent := agent.NewCopilotAgent()
 		codexAgent := agent.NewCodexAgent()
+		cursorAgent := agent.NewCursorAgent()
 
 		claudeAvailable, _ := claudeAgent.Detect()
 		copilotAvailable, _ := copilotAgent.Detect()
 		codexAvailable, _ := codexAgent.Detect()
+		cursorAvailable, _ := cursorAgent.Detect()
 
 		availableAgents[AgentTypeClaude] = claudeAvailable
 		availableAgents[AgentTypeCopilot] = copilotAvailable
 		availableAgents[AgentTypeCodex] = codexAvailable
+		availableAgents[AgentTypeCursor] = cursorAvailable
 
 		// Determine default selected agent from config
 		preferredAgent := strings.ToLower(config.DefaultAgent)
-		if preferredAgent == "codex" && codexAvailable {
+		if preferredAgent == "cursor" && cursorAvailable {
+			selectedAgent = AgentTypeCursor
+			logDebug("[HyperMux] Default agent: Cursor Agent (from config)")
+		} else if preferredAgent == "codex" && codexAvailable {
 			selectedAgent = AgentTypeCodex
 			logDebug("[HyperMux] Default agent: OpenAI Codex (from config)")
 		} else if preferredAgent == "copilot" && copilotAvailable {
@@ -235,6 +263,9 @@ func New(testMode bool, projectDir string) Model {
 		} else if copilotAvailable {
 			selectedAgent = AgentTypeCopilot
 			logDebug("[HyperMux] Default agent: GitHub Copilot CLI (fallback)")
+		} else if cursorAvailable {
+			selectedAgent = AgentTypeCursor
+			logDebug("[HyperMux] Default agent: Cursor Agent (fallback)")
 		} else if codexAvailable {
 			selectedAgent = AgentTypeCodex
 			logDebug("[HyperMux] Default agent: OpenAI Codex (fallback)")
@@ -277,6 +308,7 @@ func New(testMode bool, projectDir string) Model {
 		maximizedPane:   -1,
 		manualLinkState: make(map[int]bool),
 		savedLinkStates: make(map[int]bool),
+		pendingPrompts:  make(map[int]string),
 		showHelp:        false,
 		testMode:        testMode,
 		devMode:         devMode,
@@ -330,6 +362,21 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.chordTime = 0
 		}
 		return m, nil
+
+	case tea.MouseMsg:
+		switch msg.Button {
+		case tea.MouseButtonWheelUp, tea.MouseButtonWheelDown:
+			idx := m.paneIndexAtMouse(msg.X, msg.Y)
+			if idx < 0 || idx >= len(m.panes) {
+				return m, nil
+			}
+			if msg.Button == tea.MouseButtonWheelUp {
+				m.panes[idx].ScrollUp(3)
+			} else {
+				m.panes[idx].ScrollDown(3)
+			}
+			return m, nil
+		}
 
 	case tea.KeyMsg:
 		// If diff viewer is active and has focus, route keys to it (except Tab/Esc for focus switching)
@@ -826,7 +873,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, nil
 				}
 			}
-			// In scroll mode: navigate viewport
+			// In scroll mode: always scroll viewport
 			if m.scrollMode && m.focusMode == FocusPane && m.focusedPane < len(m.panes) {
 				switch msg.String() {
 				case "up", "k":
@@ -840,28 +887,44 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				return m, nil
 			}
-			// When pane focused: send arrow keys to agent (but not vim keys - those are for scroll only)
-			if m.focusMode == FocusPane && m.focusedPane < len(m.agents) {
-				// Only process actual arrow keys, not vim keys
-				if msg.String() == "up" || msg.String() == "down" || msg.String() == "left" || msg.String() == "right" {
-					a := m.agents[m.focusedPane]
-					var escapeSeq []byte
+			// Pane focused: scroll when scrolled up; at bottom pass arrows to agent TUI
+			if m.focusMode == FocusPane && m.focusedPane < len(m.panes) {
+				atBottom := m.panes[m.focusedPane].ViewportAtBottom()
+				if !atBottom {
 					switch msg.String() {
 					case "up":
-						escapeSeq = []byte("\x1b[A")
-						logDebug("[Update] Sending Up arrow to agent")
+						m.panes[m.focusedPane].ScrollUp(1)
+						return m, nil
 					case "down":
-						escapeSeq = []byte("\x1b[B")
-						logDebug("[Update] Sending Down arrow to agent")
-					case "right":
-						escapeSeq = []byte("\x1b[C")
-						logDebug("[Update] Sending Right arrow to agent")
+						m.panes[m.focusedPane].ScrollDown(1)
+						return m, nil
 					case "left":
-						escapeSeq = []byte("\x1b[D")
-						logDebug("[Update] Sending Left arrow to agent")
+						m.panes[m.focusedPane].ScrollUp(5)
+						return m, nil
+					case "right":
+						m.panes[m.focusedPane].ScrollDown(5)
+						return m, nil
 					}
-					a.SendRawInput(escapeSeq)
-					return m, nil
+				}
+				if m.focusedPane < len(m.agents) && m.agents[m.focusedPane] != nil {
+					if msg.String() == "up" || msg.String() == "down" ||
+						msg.String() == "left" || msg.String() == "right" {
+						a := m.agents[m.focusedPane]
+						var escapeSeq []byte
+						switch msg.String() {
+						case "up":
+							escapeSeq = []byte("\x1b[A")
+						case "down":
+							escapeSeq = []byte("\x1b[B")
+						case "right":
+							escapeSeq = []byte("\x1b[C")
+						case "left":
+							escapeSeq = []byte("\x1b[D")
+						}
+						logDebug("[Update] Sending %s arrow to agent", msg.String())
+						a.SendRawInput(escapeSeq)
+						return m, nil
+					}
 				}
 			}
 			// When input focused: pass to input (for cursor movement)
@@ -956,8 +1019,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			logDebug("[Update] Input updated, cmd: %v", inputCmd != nil)
 			cmds = append(cmds, inputCmd)
 		} else if m.focusMode == FocusPane {
-			// Arrow keys already handled above, pass other keys to pane for scrolling
-			// (This handles PageUp/PageDown, Home/End, etc.)
+			// Forward printable keys to the embedded agent TUI (trust prompts, shortcuts)
+			if m.focusedPane < len(m.agents) && m.agents[m.focusedPane] != nil {
+				if len(msg.Runes) == 1 && msg.Type == tea.KeyRunes {
+					r := msg.Runes[0]
+					if r >= 32 && r < 127 {
+						logDebug("[Update] Sending key %q to agent", string(r))
+						_ = m.agents[m.focusedPane].SendRawInput([]byte(string(r)))
+						return m, tea.Batch(cmds...)
+					}
+				}
+			}
+			// Pass remaining keys to pane (PageUp/PageDown, mouse, etc.)
 			if m.focusedPane < len(m.panes) {
 				var paneCmd tea.Cmd
 				m.panes[m.focusedPane], paneCmd = m.panes[m.focusedPane].Update(msg)
@@ -999,7 +1072,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						err := a.SendInput(msg.Prompt)
 						if err != nil {
 							logDebug("[Update] SendInput to agent %d failed: %v", i, err)
+							m.pendingPrompts[i] = msg.Prompt
 							m.panes[i].AppendOutput("\n[Agent not running. Use :start to begin]\n")
+						} else {
+							delete(m.pendingPrompts, i)
 						}
 					} else {
 						logDebug("[Update] Skipping unlinked pane %d", i)
@@ -1024,29 +1100,25 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case messages.AgentReadyMsg:
-		// Agent is now ready - send pending prompt if we have one
+		// Agent is now ready - flush any per-pane pending prompt
 		logDebug("[Update] Agent ready message received for %s", msg.AgentName)
-		if m.pendingPrompt != "" {
-			logDebug("[Update] Sending pending prompt: %q", m.pendingPrompt)
-			for i, a := range m.agents {
-				if a != nil && a.Name() == msg.AgentName {
-					prompt := m.pendingPrompt
-					m.pendingPrompt = "" // Clear pending prompt
-
-					// Send the prompt
-					logDebug("[Update] Calling SendInput for agent %s", a.Name())
-					err := a.SendInput(prompt)
-					if err != nil {
-						logDebug("[Update] SendInput failed: %v", err)
-						m.panes[i].AppendOutput("\n[Error sending prompt: " + err.Error() + "]\n")
-					} else {
-						logDebug("[Update] SendInput succeeded")
-					}
+		for i, a := range m.agents {
+			if a != nil && a.Name() == msg.AgentName {
+				prompt, ok := m.pendingPrompts[i]
+				if !ok || prompt == "" {
+					logDebug("[Update] No pending prompt for pane %d", i)
 					break
 				}
+				delete(m.pendingPrompts, i)
+				logDebug("[Update] Sending pending prompt to pane %d: %q", i, prompt)
+				err := a.SendInput(prompt)
+				if err != nil {
+					logDebug("[Update] SendInput failed: %v", err)
+					m.pendingPrompts[i] = prompt
+					m.panes[i].AppendOutput("\n[Error sending prompt: " + err.Error() + "]\n")
+				}
+				break
 			}
-		} else {
-			logDebug("[Update] No pending prompt to send")
 		}
 
 	case messages.AgentOutputMsg:
@@ -1059,10 +1131,22 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case messages.AgentScreenRefreshMsg:
-		// Find pane for this agent and replace content (for TUI apps)
+		// Find pane for this agent and replace content (for nested TUIs)
 		for i, a := range m.agents {
 			if a != nil && a.Name() == msg.AgentName {
-				m.panes[i].SetContent(msg.Content)
+				content := msg.Content
+				if content == "" {
+					if snap, ok := a.(agent.ScreenSnapshotter); ok {
+						content = snap.ScreenSnapshot()
+					}
+				}
+				if content != "" {
+					scrollback := ""
+					if sp, ok := a.(agent.ScrollbackProvider); ok {
+						scrollback = sp.ScrollbackText()
+					}
+					m.panes[i].SetAgentScreenContent(content, scrollback)
+				}
 				break
 			}
 		}
@@ -1251,7 +1335,7 @@ func (m *Model) View() string {
 	} else if m.focusMode == FocusInput {
 		help = styles.HelpStyle.Render("?: help | Tab: focus pane | Ctrl+B: chord mode | Ctrl+Left/Right: switch | Ctrl+C: quit")
 	} else {
-		help = styles.HelpStyle.Render("Tab/Esc: input | ↑↓: scroll | Ctrl+B: chord mode | Ctrl+Left/Right: switch | Ctrl+C: interrupt")
+		help = styles.HelpStyle.Render("Tab/Esc: input | ↑↓: agent / scrollback | Wheel: scroll | Ctrl+B: chord | Ctrl+Left/Right: switch | Ctrl+C: interrupt")
 	}
 
 	// Combine vertically
@@ -1310,18 +1394,16 @@ func (m *Model) renderMultiPaneView() string {
 		numPanes = len(m.panes)
 	}
 
-	// Calculate pane width: divide total width evenly
-	// The pane component will handle its own borders/padding within this width
-	paneWidth := totalWidth / numPanes
-
-	// Ensure minimum width
-	if paneWidth < 30 {
-		paneWidth = 30
-	}
+	paneWidths := paneWidthsForSplit(totalWidth, numPanes)
 
 	// Update pane sizes and render each
 	renderedPanes := make([]string, 0, numPanes)
-	for _, i := range panesToRender {
+	for j, i := range panesToRender {
+		paneWidth := paneWidths[j]
+		if paneWidth < 30 {
+			paneWidth = 30
+		}
+
 		// Set pane index for display
 		m.panes[i].SetIndex(i)
 
@@ -1395,8 +1477,12 @@ func (m *Model) renderMultiPaneView() string {
 			}
 		}
 
-		// Render the pane
-		renderedPanes = append(renderedPanes, m.panes[i].View())
+		// Render the pane; overlap adjacent vertical borders in multi-pane layout
+		view := m.panes[i].View()
+		if numPanes > 1 && j < len(panesToRender)-1 {
+			view = lipgloss.NewStyle().MarginRight(-1).Render(view)
+		}
+		renderedPanes = append(renderedPanes, view)
 	}
 
 	// Join panes horizontally
@@ -1441,7 +1527,7 @@ func (m *Model) renderWelcomeScreen() string {
 		welcomeStyle.Render(fmt.Sprintf("type  %s          to start an agent", commandStyle.Render(":start<Enter>"))),
 		welcomeStyle.Render(fmt.Sprintf("type  %s   to start specific agent", commandStyle.Render(":start <agent>"))),
 		"",
-		welcomeStyle.Render(fmt.Sprintf("Available: %s", commandStyle.Render("claude, copilot, codex"))),
+		welcomeStyle.Render(fmt.Sprintf("Available: %s", commandStyle.Render("claude, copilot, codex, cursor"))),
 		"",
 		"",
 		welcomeStyle.Render(fmt.Sprintf("type  %s            for help", commandStyle.Render(":help<Enter>"))),
@@ -1530,12 +1616,16 @@ func (m *Model) handleCommand(command string) {
 				agentTypesToStart = []string{"copilot"}
 			case AgentTypeCodex:
 				agentTypesToStart = []string{"codex"}
+			case AgentTypeCursor:
+				agentTypesToStart = []string{"cursor"}
 			default:
 				// Fallback to first available
 				if m.availableAgents[AgentTypeClaude] {
 					agentTypesToStart = []string{"claude"}
 				} else if m.availableAgents[AgentTypeCopilot] {
 					agentTypesToStart = []string{"copilot"}
+				} else if m.availableAgents[AgentTypeCursor] {
+					agentTypesToStart = []string{"cursor"}
 				} else if m.availableAgents[AgentTypeCodex] {
 					agentTypesToStart = []string{"codex"}
 				} else {
@@ -1546,7 +1636,7 @@ func (m *Model) handleCommand(command string) {
 		}
 
 		// Start each agent in sequence, left to right
-		lastStartedPaneIndex := -1
+		startedPaneIndices := make([]int, 0, len(agentTypesToStart))
 		for _, agentTypeName := range agentTypesToStart {
 			agentTypeName = strings.ToLower(agentTypeName)
 
@@ -1577,6 +1667,14 @@ func (m *Model) handleCommand(command string) {
 					agentName = "OpenAI Codex"
 				} else {
 					m.panes[m.focusedPane].AppendOutput(fmt.Sprintf("\n[OpenAI Codex not available, skipping]\n"))
+					continue
+				}
+			case "cursor", "cursor-agent", "ca":
+				if m.availableAgents[AgentTypeCursor] {
+					agentToStart = agent.NewCursorAgent()
+					agentName = "Cursor Agent"
+				} else {
+					m.panes[m.focusedPane].AppendOutput(fmt.Sprintf("\n[Cursor Agent not available, skipping]\n"))
 					continue
 				}
 			default:
@@ -1611,13 +1709,21 @@ func (m *Model) handleCommand(command string) {
 				m.panes[targetPaneIndex] = pane.New(agentName)
 			}
 
-			lastStartedPaneIndex = targetPaneIndex
-
-			// Create ephemeral workspace
-			m.panes[targetPaneIndex].AppendOutput(fmt.Sprintf("\n[Creating ephemeral workspace for %s...]\n", agentToStart.Name()))
+			// Create workspace (ephemeral or persistent based on config)
+			workspaceType := "ephemeral"
+			if m.config.WorkspaceMode == "persistent" {
+				workspaceType = "persistent"
+			}
+			m.panes[targetPaneIndex].AppendOutput(fmt.Sprintf("\n[Creating %s workspace for %s...]\n", workspaceType, agentToStart.Name()))
 
 			wsConfig := workspace.DefaultConfig()
-			ws, err := workspace.NewEphemeralWorkspace(m.workingDir, agentToStart.Name(), wsConfig)
+			var ws *workspace.EphemeralWorkspace
+			var err error
+			if m.config.WorkspaceMode == "persistent" {
+				ws, err = workspace.NewPersistentWorkspace(m.workingDir, agentToStart.Name(), wsConfig)
+			} else {
+				ws, err = workspace.NewEphemeralWorkspace(m.workingDir, agentToStart.Name(), wsConfig)
+			}
 			if err != nil {
 				m.panes[targetPaneIndex].AppendOutput(fmt.Sprintf("\n[Error creating workspace: %v]\n", err))
 				continue
@@ -1671,16 +1777,32 @@ func (m *Model) handleCommand(command string) {
 					m.panes[targetPaneIndex].AppendOutput("  - Ensure 'claude' CLI is installed and in PATH\n")
 					m.panes[targetPaneIndex].AppendOutput("  - Run: which claude (should show path)\n")
 					m.panes[targetPaneIndex].AppendOutput("  - Install from: https://claude.ai/download\n")
+				case "Cursor Agent":
+					m.panes[targetPaneIndex].AppendOutput("  - Ensure 'cursor-agent' or 'agent' CLI is installed and in PATH\n")
+					m.panes[targetPaneIndex].AppendOutput("  - Run: which cursor-agent (should show path)\n")
+					m.panes[targetPaneIndex].AppendOutput("  - Install from: https://cursor.com/docs/cli\n")
 				}
 				continue
 			}
 
 			logDebug("[HyperMux] Started agent pane %d (%s) with PTY size %dx%d", targetPaneIndex, agentName, cols, rows)
+			startedPaneIndices = append(startedPaneIndices, targetPaneIndex)
 		}
 
-		// Set focused pane to the last started agent
-		if lastStartedPaneIndex >= 0 {
-			m.focusedPane = lastStartedPaneIndex
+		// Link all panes started in this batch so universal prompts reach every new agent
+		for _, idx := range startedPaneIndices {
+			m.manualLinkState[idx] = true
+		}
+
+		// Focus the first started agent (left pane) for natural left-to-right interaction
+		if len(startedPaneIndices) > 0 {
+			m.focusedPane = startedPaneIndices[0]
+		}
+
+		// Ensure PTY dimensions match visible pane size (agents started before layout settle)
+		if len(startedPaneIndices) > 0 {
+			m.updateLayout()
+			m.resizeAllAgents()
 		}
 
 	case "stop", "quit", "exit":
@@ -1740,9 +1862,15 @@ func (m *Model) handleCommand(command string) {
 			a.Stop()
 			m.panes[m.focusedPane].AppendOutput(fmt.Sprintf("\n[Restarting %s with fresh workspace...]\n", a.Name()))
 
-			// Create new ephemeral workspace
+			// Create new workspace (ephemeral or persistent based on config)
 			wsConfig := workspace.DefaultConfig()
-			ws, err := workspace.NewEphemeralWorkspace(m.workingDir, a.Name(), wsConfig)
+			var ws *workspace.EphemeralWorkspace
+			var err error
+			if m.config.WorkspaceMode == "persistent" {
+				ws, err = workspace.NewPersistentWorkspace(m.workingDir, a.Name(), wsConfig)
+			} else {
+				ws, err = workspace.NewEphemeralWorkspace(m.workingDir, a.Name(), wsConfig)
+			}
 			if err != nil {
 				m.panes[m.focusedPane].AppendOutput(fmt.Sprintf("\n[Error creating workspace: %v]\n", err))
 				return
@@ -1778,12 +1906,17 @@ func (m *Model) handleCommand(command string) {
 			}
 		}
 
+	case "trust", "accept", "accept-trust":
+		// Send Enter to each agent PTY to accept folder-trust prompts (headless/API automation)
+		m.trustAllAgents()
+
 	case "help":
 		// Show help for commands
 		// Build agent availability info
 		claudeStatus := "not installed"
 		copilotStatus := "not installed"
 		codexStatus := "not installed"
+		cursorStatus := "not installed"
 		if m.availableAgents[AgentTypeClaude] {
 			claudeStatus = "available"
 		}
@@ -1793,12 +1926,17 @@ func (m *Model) handleCommand(command string) {
 		if m.availableAgents[AgentTypeCodex] {
 			codexStatus = "available"
 		}
+		if m.availableAgents[AgentTypeCursor] {
+			cursorStatus = "available"
+		}
 
 		currentAgent := "Claude Code"
 		if m.selectedAgent == AgentTypeCopilot {
 			currentAgent = "GitHub Copilot CLI"
 		} else if m.selectedAgent == AgentTypeCodex {
 			currentAgent = "OpenAI Codex"
+		} else if m.selectedAgent == AgentTypeCursor {
+			currentAgent = "Cursor Agent"
 		}
 		if m.testMode {
 			currentAgent = "Mock Agent (Test Mode)"
@@ -1814,7 +1952,7 @@ HyperMux Commands (press : to enter command mode):
   start, init       - Start agent in ephemeral workspace
   stop, quit        - Stop agent and cleanup workspace
   restart           - Restart agent with fresh workspace
-  agent <name>      - Switch agent (claude, copilot, or codex)
+  agent <name>      - Switch agent (claude, copilot, codex, or cursor)
   default <name>    - Set default agent for next session
   help              - Show this help
 
@@ -1829,20 +1967,21 @@ Available Agents:
   claude            - Claude Code (%s)
   copilot           - GitHub Copilot CLI (%s)
   codex             - OpenAI Codex (%s)
+  cursor            - Cursor Agent CLI (%s)
 
 Current agent: %s
 Default agent: %s
 
 Tip: Press : to enter command mode, then type a command and press Enter.
      Press Esc to exit command mode without executing.
-`, devModeInfo, claudeStatus, copilotStatus, codexStatus, currentAgent, m.config.DefaultAgent)
+`, devModeInfo, claudeStatus, copilotStatus, codexStatus, cursorStatus, currentAgent, m.config.DefaultAgent)
 		m.panes[m.focusedPane].AppendOutput(helpText)
 		m.panes[m.focusedPane].AppendOutput(helpText)
 
 	case "agent":
 		// Switch agent type
 		if len(parts) < 2 {
-			m.panes[m.focusedPane].AppendOutput("\n[Usage: agent <claude|copilot|codex>]\n")
+			m.panes[m.focusedPane].AppendOutput("\n[Usage: agent <claude|copilot|codex|cursor>]\n")
 			return
 		}
 
@@ -1876,8 +2015,16 @@ Tip: Press : to enter command mode, then type a command and press Enter.
 			newAgentType = AgentTypeCodex
 			newAgent = agent.NewCodexAgent()
 			paneName = "OpenAI Codex"
+		case "cursor", "cursor-agent", "ca":
+			if !m.availableAgents[AgentTypeCursor] {
+				m.panes[m.focusedPane].AppendOutput("\n[Cursor Agent is not installed. Install cursor-agent from https://cursor.com/docs/cli]\n")
+				return
+			}
+			newAgentType = AgentTypeCursor
+			newAgent = agent.NewCursorAgent()
+			paneName = "Cursor Agent"
 		default:
-			m.panes[m.focusedPane].AppendOutput(fmt.Sprintf("\n[Unknown agent: %s. Use 'claude', 'copilot', or 'codex']\n", agentName))
+			m.panes[m.focusedPane].AppendOutput(fmt.Sprintf("\n[Unknown agent: %s. Use 'claude', 'copilot', 'codex', or 'cursor']\n", agentName))
 			return
 		}
 
@@ -1897,7 +2044,7 @@ Tip: Press : to enter command mode, then type a command and press Enter.
 		// Set default agent preference
 		if len(parts) < 2 {
 			current := m.config.DefaultAgent
-			m.panes[m.focusedPane].AppendOutput(fmt.Sprintf("\n[Current default agent: %s]\n[Usage: default <claude|copilot|codex>]\n", current))
+			m.panes[m.focusedPane].AppendOutput(fmt.Sprintf("\n[Current default agent: %s]\n[Usage: default <claude|copilot|codex|cursor>]\n", current))
 			return
 		}
 
@@ -1930,8 +2077,17 @@ Tip: Press : to enter command mode, then type a command and press Enter.
 				m.panes[m.focusedPane].AppendOutput("\n[Default agent set to OpenAI Codex]\n")
 				logDebug("[Config] Default agent set to codex")
 			}
+		case "cursor", "cursor-agent", "ca":
+			m.config.DefaultAgent = "cursor"
+			err := saveConfig(m.config)
+			if err != nil {
+				m.panes[m.focusedPane].AppendOutput(fmt.Sprintf("\n[Error saving config: %v]\n", err))
+			} else {
+				m.panes[m.focusedPane].AppendOutput("\n[Default agent set to Cursor Agent]\n")
+				logDebug("[Config] Default agent set to cursor")
+			}
 		default:
-			m.panes[m.focusedPane].AppendOutput(fmt.Sprintf("\n[Unknown agent: %s. Use 'claude', 'copilot', or 'codex']\n", agentName))
+			m.panes[m.focusedPane].AppendOutput(fmt.Sprintf("\n[Unknown agent: %s. Use 'claude', 'copilot', 'codex', or 'cursor']\n", agentName))
 		}
 
 	case "diff", "d":
@@ -2643,6 +2799,66 @@ MIT
 	return nil
 }
 
+// paneIndexAtMouse returns the pane index under a terminal mouse coordinate.
+func (m *Model) paneIndexAtMouse(x, y int) int {
+	if len(m.panes) == 0 {
+		return -1
+	}
+
+	statusBarHeight := 1
+	inputHeight := m.input.Height()
+	helpHeight := 1
+	paneTop := statusBarHeight
+	paneBottom := m.height - inputHeight - helpHeight
+	if y < paneTop || y >= paneBottom {
+		return -1
+	}
+
+	const leftMargin = 1
+	adjX := x - leftMargin
+	if adjX < 0 {
+		return -1
+	}
+
+	totalWidth := m.width - leftMargin
+	if m.viewMode == ViewMaximized && m.maximizedPane >= 0 && m.maximizedPane < len(m.panes) {
+		return m.maximizedPane
+	}
+
+	numPanes := len(m.panes)
+	if numPanes == 0 {
+		return -1
+	}
+
+	paneWidth := totalWidth / numPanes
+	if paneWidth < 30 {
+		paneWidth = 30
+	}
+
+	idx := adjX / paneWidth
+	if idx >= numPanes {
+		idx = numPanes - 1
+	}
+	return idx
+}
+
+// paneWidthsForSplit distributes totalWidth across numPanes as evenly as possible.
+func paneWidthsForSplit(totalWidth, numPanes int) []int {
+	if numPanes <= 0 {
+		return []int{totalWidth}
+	}
+	base := totalWidth / numPanes
+	extra := totalWidth % numPanes
+	widths := make([]int, numPanes)
+	for i := range widths {
+		widths[i] = base
+		if i < extra {
+			widths[i]++
+		}
+	}
+	return widths
+}
+
 // calculatePaneDimensions returns the terminal dimensions (cols, rows) for a specific pane
 func (m *Model) calculatePaneDimensions(paneIndex int) (int, int) {
 	// Calculate dimensions for each pane based on screen size
@@ -2669,26 +2885,26 @@ func (m *Model) calculatePaneDimensions(paneIndex int) (int, int) {
 		}
 	}
 
-	paneWidth := totalWidth / numPanes
+	paneWidths := paneWidthsForSplit(totalWidth, numPanes)
+	paneWidth := paneWidths[0]
+	if paneIndex >= 0 && paneIndex < len(paneWidths) {
+		paneWidth = paneWidths[paneIndex]
+	}
 
 	// Ensure minimum width
 	if paneWidth < 30 {
 		paneWidth = 30
 	}
 
-	// Content area inside the pane (accounting for borders and padding)
-	// Pane rendering uses: Width - 4 for content (2 for border, 2 for padding)
+	// Account for borders/padding (4), pane header+separator (2), workspace footer (2)
 	contentWidth := paneWidth - 4
 	if contentWidth < 20 {
 		contentWidth = 20
 	}
 
-	// Content height inside pane (accounting for header, separator, border, footer if workspace active)
-	// innerHeight = height - 2 (for borders)
-	// Then subtract: 1 (header) + 1 (separator) + optional 2 (footer if workspace)
-	contentHeight := availableHeight - 6 // Conservative estimate
-	if contentHeight < 10 {
-		contentHeight = 10
+	contentHeight := availableHeight - 8
+	if contentHeight < 8 {
+		contentHeight = 8
 	}
 
 	logDebug("[calculatePaneDimensions] Pane %d: %dx%d (cols x rows), total panes: %d, viewMode: %v",
@@ -2697,8 +2913,28 @@ func (m *Model) calculatePaneDimensions(paneIndex int) (int, int) {
 	return contentWidth, contentHeight
 }
 
+// trustAllAgents sends Enter to every running agent PTY, retrying while trust UIs load.
+func (m *Model) trustAllAgents() {
+	go func() {
+		for pass := 0; pass < 5; pass++ {
+			time.Sleep(time.Duration(pass+1) * 1500 * time.Millisecond)
+			for i, a := range m.agents {
+				if a == nil {
+					continue
+				}
+				if err := a.SendRawInput([]byte("\r")); err != nil {
+					logDebug("[trustAllAgents] pane %d pass %d: %v", i, pass, err)
+				}
+			}
+		}
+	}()
+}
+
 // resizeAllAgents notifies all running agents of terminal resize
 func (m *Model) resizeAllAgents() {
+	m.resizeMu.Lock()
+	defer m.resizeMu.Unlock()
+
 	for i, agent := range m.agents {
 		if agent != nil {
 			cols, rows := m.calculatePaneDimensions(i)

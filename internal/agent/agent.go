@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -9,6 +10,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -16,6 +19,103 @@ import (
 	"github.com/jonn/hypermux/internal/messages"
 	"github.com/jonn/hypermux/pkg/vterm"
 )
+
+func isTransientPTYErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, syscall.EIO) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "input/output error")
+}
+
+// readPTY reads from a PTY, retrying transient EIO errors that occur during resize.
+func readPTY(r io.Reader, buf []byte) (int, error) {
+	for attempt := 0; attempt < 8; attempt++ {
+		n, err := r.Read(buf)
+		if n > 0 {
+			return n, nil
+		}
+		if err == nil {
+			return 0, nil
+		}
+		if err == io.EOF {
+			return 0, err
+		}
+		if isTransientPTYErr(err) {
+			time.Sleep(time.Duration(attempt+1) * 20 * time.Millisecond)
+			continue
+		}
+		return 0, err
+	}
+	return 0, nil
+}
+
+func resizePTYWindow(ptyFile *os.File, vt *vterm.Emulator, cols, rows int, curCols, curRows *int, mu *sync.Mutex) error {
+	mu.Lock()
+	defer mu.Unlock()
+
+	if cols <= 0 {
+		cols = 80
+	}
+	if rows <= 0 {
+		rows = 24
+	}
+	if *curCols == cols && *curRows == rows {
+		return nil
+	}
+
+	err := pty.Setsize(ptyFile, &pty.Winsize{
+		Rows: uint16(rows),
+		Cols: uint16(cols),
+	})
+	if err != nil {
+		return fmt.Errorf("failed to resize PTY: %w", err)
+	}
+	if vt != nil {
+		vt.Resize(cols, rows)
+	}
+	*curCols = cols
+	*curRows = rows
+	return nil
+}
+
+// resolveCursorAgentBinary finds the Cursor Agent CLI on PATH.
+// Prefers "cursor-agent" over generic "agent" to avoid false positives.
+func resolveCursorAgentBinary() (string, bool) {
+	if path, err := exec.LookPath("cursor-agent"); err == nil {
+		return path, true
+	}
+
+	path, err := exec.LookPath("agent")
+	if err != nil {
+		return "", false
+	}
+
+	if isCursorAgentBinary(path) {
+		return path, true
+	}
+
+	return "", false
+}
+
+func isCursorAgentBinary(path string) bool {
+	if strings.Contains(path, "cursor-agent") || strings.Contains(path, "Cursor") {
+		return true
+	}
+
+	out, err := exec.Command(path, "-v").Output()
+	if err != nil {
+		return false
+	}
+
+	version := strings.TrimSpace(string(out))
+	parts := strings.Split(version, ".")
+	// Cursor agent prints versions like "2026.07.13-7fe37d2"
+	return len(parts) >= 3 && len(parts[0]) == 4
+}
 
 // enhancePathForNode adds nvm and common node installation paths to PATH
 // This helps find npm-installed CLIs like codex, copilot, etc.
@@ -44,6 +144,10 @@ func enhancePathForNode() []string {
 			nvmDefaultBin := filepath.Join(homeDir, ".nvm", "versions", "node", "default", "bin")
 			if _, err := os.Stat(nvmDefaultBin); err == nil {
 				additionalPaths = append(additionalPaths, nvmDefaultBin)
+			}
+			localBin := filepath.Join(homeDir, ".local", "bin")
+			if _, err := os.Stat(localBin); err == nil {
+				additionalPaths = append(additionalPaths, localBin)
 			}
 		}
 	}
@@ -113,6 +217,30 @@ type Agent interface {
 	Stop() error
 }
 
+// ScreenSnapshotter is implemented by agents that render a nested TUI in a pane.
+type ScreenSnapshotter interface {
+	ScreenSnapshot() string
+}
+
+// ScrollbackProvider is implemented by agents that retain cumulative PTY output.
+type ScrollbackProvider interface {
+	ScrollbackText() string
+}
+
+func scrollbackFromOutput(outputBuffer, liveScreen string) string {
+	buf := stripBasicANSI(outputBuffer)
+	livePlain := stripBasicANSI(liveScreen)
+	if livePlain != "" && strings.HasSuffix(buf, livePlain) {
+		buf = strings.TrimSuffix(buf, livePlain)
+		buf = strings.TrimRight(buf, "\n")
+	}
+	const maxScrollback = 64 * 1024
+	if len(buf) > maxScrollback {
+		buf = buf[len(buf)-maxScrollback:]
+	}
+	return buf
+}
+
 // ClaudeAgent manages a Claude Code CLI instance
 type ClaudeAgent struct {
 	name           string
@@ -126,6 +254,10 @@ type ClaudeAgent struct {
 	lastUpdateTime time.Time       // Last time we sent an update (for throttling)
 	outputBuffer   string          // Cumulative output for readiness detection
 	readinessSent  bool            // Track if we've sent readiness signal
+	vtermMu        sync.Mutex
+	ptyCols        int
+	ptyRows        int
+	resizeMu       sync.Mutex
 }
 
 // NewClaudeAgent creates a new Claude agent
@@ -166,11 +298,8 @@ func (a *ClaudeAgent) Start(workDir string, program *tea.Program, cols, rows int
 		rows = 24
 	}
 
-	// Create virtual terminal emulator with pane dimensions
-	// Use larger height to capture scrollback
-	if rows < 100 {
-		rows = 200 // Preserve scrollback buffer
-	}
+	// Create virtual terminal emulator with exact pane dimensions.
+	// Inflating to 200 rows misaligns nested TUIs and breaks universal prompt delivery.
 	a.vterm = vterm.New(cols, rows)
 
 	// Create command
@@ -194,6 +323,8 @@ func (a *ClaudeAgent) Start(workDir string, program *tea.Program, cols, rows int
 		logDebug("[Start] Warning: failed to set PTY size: %v", err)
 	}
 	logDebug("[Start] Set PTY size to %dx%d (cols x rows)", cols, rows)
+	a.ptyCols = cols
+	a.ptyRows = rows
 
 	a.running = true
 	logDebug("[Start] Agent started successfully")
@@ -217,6 +348,27 @@ func (a *ClaudeAgent) Start(workDir string, program *tea.Program, cols, rows int
 	return nil
 }
 
+// screenContent returns the current nested TUI frame for pane rendering.
+func (a *ClaudeAgent) screenContent() string {
+	a.vtermMu.Lock()
+	defer a.vtermMu.Unlock()
+	if a.vterm == nil {
+		return ""
+	}
+	return a.vterm.GetDisplayContent()
+}
+
+// ScrollbackText returns cumulative session output preceding the live frame.
+func (a *ClaudeAgent) ScrollbackText() string {
+	return scrollbackFromOutput(a.outputBuffer, a.screenContent())
+}
+
+func (a *ClaudeAgent) feedVTerm(chunk []byte) {
+	a.vtermMu.Lock()
+	defer a.vtermMu.Unlock()
+	feedVTermLocked(a.vterm, chunk, nil)
+}
+
 // periodicRefresh periodically sends screen updates to ensure UI stays in sync
 func (a *ClaudeAgent) periodicRefresh() {
 	ticker := time.NewTicker(200 * time.Millisecond)
@@ -228,7 +380,7 @@ func (a *ClaudeAgent) periodicRefresh() {
 		}
 
 		// Get current screen content
-		currentContent := a.vterm.GetContent()
+		currentContent := a.screenContent()
 
 		// Only send if content has changed
 		if currentContent != a.lastContent {
@@ -253,7 +405,7 @@ func (a *ClaudeAgent) readOutput() {
 	const minUpdateInterval = 50 * time.Millisecond
 
 	for {
-		n, err := a.pty.Read(buf)
+		n, err := readPTY(a.pty, buf)
 		if err != nil {
 			if err == io.EOF {
 				a.running = false
@@ -273,61 +425,47 @@ func (a *ClaudeAgent) readOutput() {
 			})
 			return
 		}
+		if n == 0 {
+			continue
+		}
 
-		if n > 0 {
-			// Write raw output to virtual terminal (preserves ANSI sequences)
-			rawOutput := buf[:n]
+		rawOutput := buf[:n]
+		a.feedVTerm(rawOutput)
 
-			// Strip cursor visibility sequences to prevent cursor rendering
-			// This removes: ESC[?25h (show cursor) and ESC[?25l (hide cursor)
-			cleanedOutput := stripCursorSequences(rawOutput)
+		cleanForReadiness := stripBasicANSI(string(rawOutput))
+		a.outputBuffer += cleanForReadiness
 
-			err := a.vterm.Write(cleanedOutput)
-			if err != nil {
-				// Log error but continue
-				continue
-			}
+		now := time.Now()
+		if now.Sub(a.lastUpdateTime) < minUpdateInterval {
+			continue
+		}
 
-			// For readiness detection, track cumulative raw output
-			cleanForReadiness := stripBasicANSI(string(rawOutput))
-			a.outputBuffer += cleanForReadiness
+		currentContent := a.screenContent()
 
-			// Throttle screen updates to reduce flicker from TUI animations
-			now := time.Now()
-			if now.Sub(a.lastUpdateTime) < minUpdateInterval {
-				continue
-			}
+		if currentContent != a.lastContent {
+			a.lastContent = currentContent
+			a.lastUpdateTime = now
 
-			// Get current screen content from VT emulator
-			currentContent := a.vterm.GetContent()
+			logDebug("[readOutput] Screen refresh (%d chars)", len(currentContent))
+			a.program.Send(messages.AgentScreenRefreshMsg{
+				AgentName: a.name,
+				Content:   currentContent,
+			})
+		}
 
-			// Only send update if content actually changed
-			if currentContent != a.lastContent {
-				a.lastContent = currentContent
-				a.lastUpdateTime = now
+		if !a.readinessSent {
+			if a.isReady() {
+				logDebug("[Agent] Detected ready state, waiting briefly before signaling")
+				a.readinessSent = true
 
-				logDebug("[readOutput] Screen refresh (%d chars)", len(currentContent))
-				a.program.Send(messages.AgentScreenRefreshMsg{
-					AgentName: a.name,
-					Content:   currentContent,
-				})
-			}
-
-			// Check if agent is ready (only once)
-			if !a.readinessSent {
-				if a.isReady() {
-					logDebug("[Agent] Detected ready state, waiting briefly before signaling")
-					a.readinessSent = true
-
-					// Wait a moment for Claude Code to fully initialize its input handler
-					go func() {
-						time.Sleep(500 * time.Millisecond)
-						logDebug("[Agent] Sending AgentReadyMsg after delay")
-						a.program.Send(messages.AgentReadyMsg{
-							AgentName: a.name,
-						})
-					}()
-				}
+				// Wait a moment for Claude Code to fully initialize its input handler
+				go func() {
+					time.Sleep(500 * time.Millisecond)
+					logDebug("[Agent] Sending AgentReadyMsg after delay")
+					a.program.Send(messages.AgentReadyMsg{
+						AgentName: a.name,
+					})
+				}()
 			}
 		}
 	}
@@ -364,7 +502,102 @@ func stripBasicANSI(s string) string {
 	return result
 }
 
-// stripCursorSequences removes cursor visibility and positioning sequences
+// stripAgentSequences removes sequences that confuse the VT emulator or pane rendering.
+func stripAgentSequences(data []byte) []byte {
+	data = stripCursorSequences(data)
+	data = stripFocusSequences(data)
+	return stripOSCSequences(data)
+}
+
+// stripOSCSequences removes window-title OSC sequences (e.g. ESC ]0;title BEL).
+func stripOSCSequences(data []byte) []byte {
+	result := make([]byte, 0, len(data))
+	i := 0
+
+	for i < len(data) {
+		if i+1 < len(data) && data[i] == '\x1b' && data[i+1] == ']' {
+			j := i + 2
+			for j < len(data) {
+				if data[j] == '\x07' {
+					j++
+					break
+				}
+				if data[j] == '\x1b' && j+1 < len(data) && data[j+1] == '\\' {
+					j += 2
+					break
+				}
+				j++
+			}
+			i = j
+			continue
+		}
+		result = append(result, data[i])
+		i++
+	}
+
+	return result
+}
+
+// stripFocusSequences removes focus-reporting and other passthrough sequences.
+func stripFocusSequences(data []byte) []byte {
+	result := make([]byte, 0, len(data))
+	i := 0
+
+	for i < len(data) {
+		if i < len(data)-1 && data[i] == '\x1b' {
+			// Focus in/out: ESC [ <u or ESC [ >u
+			if i+3 < len(data) && data[i+1] == '[' &&
+				(data[i+2] == '<' || data[i+2] == '>') && data[i+3] == 'u' {
+				i += 4
+				continue
+			}
+			// Clear scrollback: ESC [ 3J
+			if i+3 < len(data) && data[i+1] == '[' && data[i+2] == '3' && data[i+3] == 'J' {
+				i += 4
+				continue
+			}
+		}
+		result = append(result, data[i])
+		i++
+	}
+
+	return result
+}
+
+// shouldClearVTerm reports frame-reset sequences that require wiping ghost cells.
+func shouldClearVTerm(chunk []byte) bool {
+	return bytes.Contains(chunk, []byte("\x1b[2J")) ||
+		bytes.Contains(chunk, []byte("\x1b[?1049h")) ||
+		bytes.Contains(chunk, []byte("\x1b[3J"))
+}
+
+// trustPromptLineCount detects duplicated trust-menu rows in the vterm grid.
+func trustPromptLineCount(em *vterm.Emulator) int {
+	count := 0
+	for _, line := range em.GetDisplayLines() {
+		plain := strings.ToLower(stripBasicANSI(line))
+		if strings.Contains(plain, "trust this folder") ||
+			strings.Contains(plain, "yes, i trust") {
+			count++
+		}
+	}
+	return count
+}
+
+// feedVTermLocked applies PTY output with selective full clears on frame resets.
+func feedVTermLocked(em *vterm.Emulator, chunk []byte, extraClear func([]byte) bool) {
+	if shouldClearVTerm(chunk) || (extraClear != nil && extraClear(chunk)) {
+		em.Clear()
+	}
+	cleaned := stripAgentSequences(chunk)
+	_ = em.Write(cleaned)
+	// Trust dialogs can scroll without ESC[2J, leaving stale menu rows above.
+	if trustPromptLineCount(em) > 1 {
+		em.Clear()
+		_ = em.Write(cleaned)
+	}
+}
+
 // This prevents the cursor block from being rendered in the agent pane
 func stripCursorSequences(data []byte) []byte {
 	result := make([]byte, 0, len(data))
@@ -410,49 +643,52 @@ func stripCursorSequences(data []byte) []byte {
 func (a *ClaudeAgent) SendInput(input string) error {
 	logDebug("[SendInput] Called with input: %q (len=%d)", input, len(input))
 
-	// DEBUG: Log each byte in the input
-	for i := 0; i < len(input); i++ {
-		logDebug("[SendInput] Byte %d: 0x%02X (%q)", i, input[i], string(input[i]))
-	}
-
 	if !a.running || a.pty == nil {
 		logDebug("[SendInput] ERROR: agent not running (running=%v, pty=%v)", a.running, a.pty != nil)
 		return fmt.Errorf("agent not running")
 	}
 
-	// Send input character by character with small delays to simulate human typing
-	// This is necessary because TUI apps like Claude Code use event-driven input
-	// and may need time to process each character
-	for i, char := range input {
-		charBytes := []byte(string(char))
-		logDebug("[SendInput] Writing char %d: %q (bytes: %v)", i, string(char), charBytes)
-		n, err := a.pty.Write(charBytes)
-		if err != nil {
-			logDebug("[SendInput] ERROR writing char %d to PTY: %v", i, err)
-			return fmt.Errorf("failed to send character %d: %w", i, err)
-		}
-		// Ensure the character was written
-		if n != len(charBytes) {
-			logDebug("[SendInput] WARNING: partial write for char %d (wrote %d of %d bytes)", i, n, len(charBytes))
-		}
-		// Increased delay between characters (10ms = 100 chars/sec)
-		// This prevents input truncation when typing quickly
-		time.Sleep(10 * time.Millisecond)
+	outputBefore := a.screenContent()
+
+	inputBytes := []byte(input)
+	logDebug("[SendInput] Writing input: %q (%d bytes)", input, len(inputBytes))
+
+	n, err := a.pty.Write(inputBytes)
+	if err != nil {
+		logDebug("[SendInput] ERROR writing input to PTY: %v", err)
+		return fmt.Errorf("failed to send input: %w", err)
+	}
+	if n != len(inputBytes) {
+		logDebug("[SendInput] WARNING: partial write (wrote %d of %d bytes)", n, len(inputBytes))
 	}
 
-	// Longer pause before sending Enter to ensure all chars are processed
 	time.Sleep(50 * time.Millisecond)
 
-	// Send carriage return (\r) instead of newline (\n)
-	// TUIs typically expect \r for Enter key
 	logDebug("[SendInput] Sending carriage return (Enter) - byte: 0x0D")
-	_, err := a.pty.Write([]byte("\r"))
+	_, err = a.pty.Write([]byte("\r"))
 	if err != nil {
 		logDebug("[SendInput] ERROR writing CR to PTY: %v", err)
 		return fmt.Errorf("failed to send Enter: %w", err)
 	}
 
-	logDebug("[SendInput] Successfully sent %d characters + Enter to PTY", len(input))
+	maxRetries := 2
+	for retry := 0; retry < maxRetries; retry++ {
+		time.Sleep(300 * time.Millisecond)
+		outputAfter := a.screenContent()
+
+		if outputAfter != outputBefore && len(outputAfter) >= len(outputBefore) {
+			logDebug("[SendInput] Prompt submitted successfully (output changed)")
+			return nil
+		}
+
+		logDebug("[SendInput] No output change detected, retry %d/%d", retry+1, maxRetries)
+		_, err = a.pty.Write([]byte("\r"))
+		if err != nil {
+			return fmt.Errorf("failed to retry Enter: %w", err)
+		}
+	}
+
+	logDebug("[SendInput] Successfully sent input + Enter to PTY")
 	return nil
 }
 
@@ -472,16 +708,23 @@ func (a *ClaudeAgent) SendRawInput(input []byte) error {
 
 // isReady checks if the agent is ready based on cumulative output
 func (a *ClaudeAgent) isReady() bool {
-	// Look for Claude Code ready indicators in cumulative output
 	output := a.outputBuffer
+	lower := strings.ToLower(output)
 
-	// Check for common ready patterns
-	hasDebugMode := strings.Contains(output, "Debug mode enabled")
-	hasPrompt := strings.Contains(output, "@") && (strings.Contains(output, ":/") || strings.Contains(output, ":~"))
+	// Trust dialogs show ❯ but are not interactive-ready yet
+	if strings.Contains(lower, "trust this folder") ||
+		strings.Contains(output, "Quick safety check") ||
+		strings.Contains(lower, "yes, i trust this folder") {
+		return false
+	}
+
+	hasPrompt := strings.Contains(output, ">") || strings.Contains(output, "❯") ||
+		(strings.Contains(output, "@") && (strings.Contains(output, ":/") || strings.Contains(output, ":~")))
 	hasLogging := strings.Contains(output, "Logging to:")
+	hasDebugMode := strings.Contains(output, "Debug mode enabled")
+	hasClaude := strings.Contains(output, "Claude") || strings.Contains(output, "claude")
 
-	// Agent is ready if we see debug mode AND (prompt OR logging complete)
-	return hasDebugMode && (hasPrompt || hasLogging)
+	return hasPrompt || hasLogging || (hasDebugMode && hasClaude)
 }
 
 // Stop terminates the agent
@@ -508,30 +751,11 @@ func (a *ClaudeAgent) Resize(cols, rows int) error {
 	if !a.running || a.pty == nil {
 		return fmt.Errorf("agent not running")
 	}
-
-	// Ensure sensible dimensions
-	if cols <= 0 {
-		cols = 80
-	}
-	if rows <= 0 {
-		rows = 24
-	}
-
-	// Resize the PTY
-	err := pty.Setsize(a.pty, &pty.Winsize{
-		Rows: uint16(rows),
-		Cols: uint16(cols),
-	})
+	err := resizePTYWindow(a.pty, a.vterm, cols, rows, &a.ptyCols, &a.ptyRows, &a.resizeMu)
 	if err != nil {
 		logDebug("[Resize] Failed to resize PTY to %dx%d: %v", cols, rows, err)
-		return fmt.Errorf("failed to resize PTY: %w", err)
+		return err
 	}
-
-	// Resize the virtual terminal emulator
-	if a.vterm != nil {
-		a.vterm.Resize(cols, rows)
-	}
-
 	logDebug("[Resize] Successfully resized PTY and VT to %dx%d (cols x rows)", cols, rows)
 	return nil
 }
@@ -549,6 +773,10 @@ type CopilotAgent struct {
 	lastUpdateTime time.Time       // Last time we sent an update (for throttling)
 	outputBuffer   string          // Cumulative output for readiness detection
 	readinessSent  bool            // Track if we've sent readiness signal
+	vtermMu        sync.Mutex
+	ptyCols        int
+	ptyRows        int
+	resizeMu       sync.Mutex
 }
 
 // NewCopilotAgent creates a new GitHub Copilot CLI agent
@@ -589,11 +817,8 @@ func (a *CopilotAgent) Start(workDir string, program *tea.Program, cols, rows in
 		rows = 24
 	}
 
-	// Create virtual terminal emulator with pane dimensions
-	// Use larger height to capture scrollback
-	if rows < 100 {
-		rows = 200 // Preserve scrollback buffer
-	}
+	// Create virtual terminal emulator with exact pane dimensions.
+	// Inflating to 200 rows misaligns nested TUIs and breaks universal prompt delivery.
 	a.vterm = vterm.New(cols, rows)
 
 	// Create command
@@ -631,6 +856,8 @@ func (a *CopilotAgent) Start(workDir string, program *tea.Program, cols, rows in
 		logDebug("[CopilotAgent Start] Warning: failed to set PTY size: %v", err)
 	}
 	logDebug("[CopilotAgent Start] Set PTY size to %dx%d (cols x rows)", cols, rows)
+	a.ptyCols = cols
+	a.ptyRows = rows
 
 	a.running = true
 	logDebug("[CopilotAgent Start] Agent started successfully")
@@ -653,6 +880,27 @@ func (a *CopilotAgent) Start(workDir string, program *tea.Program, cols, rows in
 	return nil
 }
 
+// screenContent returns the current nested TUI frame for pane rendering.
+func (a *CopilotAgent) screenContent() string {
+	a.vtermMu.Lock()
+	defer a.vtermMu.Unlock()
+	if a.vterm == nil {
+		return ""
+	}
+	return a.vterm.GetDisplayContent()
+}
+
+// ScrollbackText returns cumulative session output preceding the live frame.
+func (a *CopilotAgent) ScrollbackText() string {
+	return scrollbackFromOutput(a.outputBuffer, a.screenContent())
+}
+
+func (a *CopilotAgent) feedVTerm(chunk []byte) {
+	a.vtermMu.Lock()
+	defer a.vtermMu.Unlock()
+	feedVTermLocked(a.vterm, chunk, nil)
+}
+
 // periodicRefresh periodically sends screen updates to ensure UI stays in sync
 func (a *CopilotAgent) periodicRefresh() {
 	ticker := time.NewTicker(200 * time.Millisecond)
@@ -664,7 +912,7 @@ func (a *CopilotAgent) periodicRefresh() {
 		}
 
 		// Get current screen content
-		currentContent := a.vterm.GetContent()
+		currentContent := a.screenContent()
 
 		// Only send if content has changed
 		if currentContent != a.lastContent {
@@ -689,7 +937,7 @@ func (a *CopilotAgent) readOutput() {
 	const minUpdateInterval = 50 * time.Millisecond
 
 	for {
-		n, err := a.pty.Read(buf)
+		n, err := readPTY(a.pty, buf)
 		if err != nil {
 			if err == io.EOF {
 				a.running = false
@@ -709,61 +957,48 @@ func (a *CopilotAgent) readOutput() {
 			})
 			return
 		}
+		if n == 0 {
+			continue
+		}
 
-		if n > 0 {
-			// Write raw output to virtual terminal (preserves ANSI sequences)
-			rawOutput := buf[:n]
+		rawOutput := buf[:n]
+		a.feedVTerm(rawOutput)
 
-			// Strip cursor visibility sequences to prevent cursor rendering
-			// This removes: ESC[?25h (show cursor) and ESC[?25l (hide cursor)
-			cleanedOutput := stripCursorSequences(rawOutput)
+		cleanForReadiness := stripBasicANSI(string(rawOutput))
+		a.outputBuffer += cleanForReadiness
 
-			err := a.vterm.Write(cleanedOutput)
-			if err != nil {
-				// Log error but continue
-				continue
-			}
+		now := time.Now()
+		if now.Sub(a.lastUpdateTime) < minUpdateInterval {
+			continue
+		}
 
-			// For readiness detection, track cumulative raw output
-			cleanForReadiness := stripBasicANSI(string(rawOutput))
-			a.outputBuffer += cleanForReadiness
+		currentContent := a.screenContent()
 
-			// Throttle screen updates to reduce flicker from TUI animations
-			now := time.Now()
-			if now.Sub(a.lastUpdateTime) < minUpdateInterval {
-				continue
-			}
+		if currentContent != a.lastContent {
+			a.lastContent = currentContent
+			a.lastUpdateTime = now
 
-			// Get current screen content from VT emulator
-			currentContent := a.vterm.GetContent()
+			logDebug("[CopilotAgent readOutput] Screen refresh (%d chars)", len(currentContent))
+			a.program.Send(messages.AgentScreenRefreshMsg{
+				AgentName: a.name,
+				Content:   currentContent,
+			})
+		}
 
-			// Only send update if content actually changed
-			if currentContent != a.lastContent {
-				a.lastContent = currentContent
-				a.lastUpdateTime = now
+		// Check if agent is ready (only once)
+		if !a.readinessSent {
+			if a.isReady() {
+				logDebug("[CopilotAgent] Detected ready state, waiting briefly before signaling")
+				a.readinessSent = true
 
-				logDebug("[CopilotAgent readOutput] Screen refresh (%d chars)", len(currentContent))
-				a.program.Send(messages.AgentScreenRefreshMsg{
-					AgentName: a.name,
-					Content:   currentContent,
-				})
-			}
-
-			// Check if agent is ready (only once)
-			if !a.readinessSent {
-				if a.isReady() {
-					logDebug("[CopilotAgent] Detected ready state, waiting briefly before signaling")
-					a.readinessSent = true
-
-					// Wait a moment for Copilot CLI to fully initialize its input handler
-					go func() {
-						time.Sleep(500 * time.Millisecond)
-						logDebug("[CopilotAgent] Sending AgentReadyMsg after delay")
-						a.program.Send(messages.AgentReadyMsg{
-							AgentName: a.name,
-						})
-					}()
-				}
+				// Wait a moment for Copilot CLI to fully initialize its input handler
+				go func() {
+					time.Sleep(500 * time.Millisecond)
+					logDebug("[CopilotAgent] Sending AgentReadyMsg after delay")
+					a.program.Send(messages.AgentReadyMsg{
+						AgentName: a.name,
+					})
+				}()
 			}
 		}
 	}
@@ -779,7 +1014,7 @@ func (a *CopilotAgent) SendInput(input string) error {
 	}
 
 	// Capture current output state before sending
-	outputBefore := a.vterm.GetContent()
+	outputBefore := a.screenContent()
 
 	// Send the entire input at once followed by CR
 	// Character-by-character sending was causing issues with multi-word prompts
@@ -811,7 +1046,7 @@ func (a *CopilotAgent) SendInput(input string) error {
 	maxRetries := 2
 	for retry := 0; retry < maxRetries; retry++ {
 		time.Sleep(300 * time.Millisecond)
-		outputAfter := a.vterm.GetContent()
+		outputAfter := a.screenContent()
 
 		// Check if output changed significantly (prompt was processed)
 		if outputAfter != outputBefore && len(outputAfter) > len(outputBefore) {
@@ -885,30 +1120,11 @@ func (a *CopilotAgent) Resize(cols, rows int) error {
 	if !a.running || a.pty == nil {
 		return fmt.Errorf("agent not running")
 	}
-
-	// Ensure sensible dimensions
-	if cols <= 0 {
-		cols = 80
-	}
-	if rows <= 0 {
-		rows = 24
-	}
-
-	// Resize the PTY
-	err := pty.Setsize(a.pty, &pty.Winsize{
-		Rows: uint16(rows),
-		Cols: uint16(cols),
-	})
+	err := resizePTYWindow(a.pty, a.vterm, cols, rows, &a.ptyCols, &a.ptyRows, &a.resizeMu)
 	if err != nil {
 		logDebug("[CopilotAgent Resize] Failed to resize PTY to %dx%d: %v", cols, rows, err)
-		return fmt.Errorf("failed to resize PTY: %w", err)
+		return err
 	}
-
-	// Resize the virtual terminal emulator
-	if a.vterm != nil {
-		a.vterm.Resize(cols, rows)
-	}
-
 	logDebug("[CopilotAgent Resize] Successfully resized PTY and VT to %dx%d (cols x rows)", cols, rows)
 	return nil
 }
@@ -926,6 +1142,10 @@ type CodexAgent struct {
 	lastUpdateTime time.Time       // Last time we sent an update (for throttling)
 	outputBuffer   string          // Cumulative output for readiness detection
 	readinessSent  bool            // Track if we've sent readiness signal
+	vtermMu        sync.Mutex
+	ptyCols        int
+	ptyRows        int
+	resizeMu       sync.Mutex
 }
 
 // NewCodexAgent creates a new OpenAI Codex CLI agent
@@ -966,11 +1186,8 @@ func (a *CodexAgent) Start(workDir string, program *tea.Program, cols, rows int)
 		rows = 24
 	}
 
-	// Create virtual terminal emulator with pane dimensions
-	// Use larger height to capture scrollback
-	if rows < 100 {
-		rows = 200 // Preserve scrollback buffer
-	}
+	// Create virtual terminal emulator with exact pane dimensions.
+	// Inflating to 200 rows misaligns nested TUIs and breaks universal prompt delivery.
 	a.vterm = vterm.New(cols, rows)
 
 	// Create command
@@ -1007,6 +1224,8 @@ func (a *CodexAgent) Start(workDir string, program *tea.Program, cols, rows int)
 		logDebug("[CodexAgent Start] Warning: failed to set PTY size: %v", err)
 	}
 	logDebug("[CodexAgent Start] Set PTY size to %dx%d (cols x rows)", cols, rows)
+	a.ptyCols = cols
+	a.ptyRows = rows
 
 	a.running = true
 	logDebug("[CodexAgent Start] Agent started successfully")
@@ -1029,6 +1248,27 @@ func (a *CodexAgent) Start(workDir string, program *tea.Program, cols, rows int)
 	return nil
 }
 
+// screenContent returns the current nested TUI frame for pane rendering.
+func (a *CodexAgent) screenContent() string {
+	a.vtermMu.Lock()
+	defer a.vtermMu.Unlock()
+	if a.vterm == nil {
+		return ""
+	}
+	return a.vterm.GetDisplayContent()
+}
+
+// ScrollbackText returns cumulative session output preceding the live frame.
+func (a *CodexAgent) ScrollbackText() string {
+	return scrollbackFromOutput(a.outputBuffer, a.screenContent())
+}
+
+func (a *CodexAgent) feedVTerm(chunk []byte) {
+	a.vtermMu.Lock()
+	defer a.vtermMu.Unlock()
+	feedVTermLocked(a.vterm, chunk, nil)
+}
+
 // periodicRefresh periodically sends screen updates to ensure UI stays in sync
 func (a *CodexAgent) periodicRefresh() {
 	ticker := time.NewTicker(200 * time.Millisecond)
@@ -1040,7 +1280,7 @@ func (a *CodexAgent) periodicRefresh() {
 		}
 
 		// Get current screen content
-		currentContent := a.vterm.GetContent()
+		currentContent := a.screenContent()
 
 		// Only send if content has changed
 		if currentContent != a.lastContent {
@@ -1065,7 +1305,7 @@ func (a *CodexAgent) readOutput() {
 	const minUpdateInterval = 50 * time.Millisecond
 
 	for {
-		n, err := a.pty.Read(buf)
+		n, err := readPTY(a.pty, buf)
 		if err != nil {
 			if err == io.EOF {
 				a.running = false
@@ -1120,10 +1360,12 @@ func (a *CodexAgent) readOutput() {
 			})
 			return
 		}
+		if n == 0 {
+			continue
+		}
 
-		if n > 0 {
-			// Write raw output to virtual terminal (preserves ANSI sequences)
-			rawOutput := buf[:n]
+		// Write raw output to virtual terminal (preserves ANSI sequences)
+		rawOutput := buf[:n]
 
 			// Log raw output for debugging
 			logLen := n
@@ -1143,56 +1385,43 @@ func (a *CodexAgent) readOutput() {
 				}
 			}
 
-			// Strip cursor visibility sequences to prevent cursor rendering
-			// This removes: ESC[?25h (show cursor) and ESC[?25l (hide cursor)
-			cleanedOutput := stripCursorSequences(rawOutput)
+			a.feedVTerm(rawOutput)
 
-			err := a.vterm.Write(cleanedOutput)
-			if err != nil {
-				// Log error but continue
-				continue
-			}
-
-			// For readiness detection, track cumulative raw output
 			cleanForReadiness := stripBasicANSI(string(rawOutput))
 			a.outputBuffer += cleanForReadiness
 
-			// Throttle screen updates to reduce flicker from TUI animations
 			now := time.Now()
 			if now.Sub(a.lastUpdateTime) < minUpdateInterval {
 				continue
 			}
 
-			// Get current screen content from VT emulator
-			currentContent := a.vterm.GetContent()
+			currentContent := a.screenContent()
 
-			// Only send update if content actually changed
 			if currentContent != a.lastContent {
 				a.lastContent = currentContent
 				a.lastUpdateTime = now
 
-				logDebug("[CodexAgent readOutput] Screen refresh (%d chars)", len(currentContent))
-				a.program.Send(messages.AgentScreenRefreshMsg{
-					AgentName: a.name,
-					Content:   currentContent,
-				})
-			}
+			logDebug("[CodexAgent readOutput] Screen refresh (%d chars)", len(currentContent))
+			a.program.Send(messages.AgentScreenRefreshMsg{
+				AgentName: a.name,
+				Content:   currentContent,
+			})
+		}
 
-			// Check if agent is ready (only once)
-			if !a.readinessSent {
-				if a.isReady() {
-					logDebug("[CodexAgent] Detected ready state, waiting briefly before signaling")
-					a.readinessSent = true
+		// Check if agent is ready (only once)
+		if !a.readinessSent {
+			if a.isReady() {
+				logDebug("[CodexAgent] Detected ready state, waiting briefly before signaling")
+				a.readinessSent = true
 
-					// Wait a moment for Codex CLI to fully initialize its input handler
-					go func() {
-						time.Sleep(500 * time.Millisecond)
-						logDebug("[CodexAgent] Sending AgentReadyMsg after delay")
-						a.program.Send(messages.AgentReadyMsg{
-							AgentName: a.name,
-						})
-					}()
-				}
+				// Wait a moment for Codex CLI to fully initialize its input handler
+				go func() {
+					time.Sleep(500 * time.Millisecond)
+					logDebug("[CodexAgent] Sending AgentReadyMsg after delay")
+					a.program.Send(messages.AgentReadyMsg{
+						AgentName: a.name,
+					})
+				}()
 			}
 		}
 	}
@@ -1297,30 +1526,389 @@ func (a *CodexAgent) Resize(cols, rows int) error {
 	if !a.running || a.pty == nil {
 		return fmt.Errorf("agent not running")
 	}
+	err := resizePTYWindow(a.pty, a.vterm, cols, rows, &a.ptyCols, &a.ptyRows, &a.resizeMu)
+	if err != nil {
+		logDebug("[CodexAgent Resize] Failed to resize PTY to %dx%d: %v", cols, rows, err)
+		return err
+	}
+	logDebug("[CodexAgent Resize] Successfully resized PTY and VT to %dx%d (cols x rows)", cols, rows)
+	return nil
+}
 
-	// Ensure sensible dimensions
+// CursorAgent manages a Cursor Agent CLI instance
+type CursorAgent struct {
+	name           string
+	binary         string
+	cmd            *exec.Cmd
+	pty            *os.File
+	workDir        string
+	program        *tea.Program
+	running        bool
+	vterm          *vterm.Emulator
+	vtermMu        sync.Mutex
+	lastContent    string
+	outputBuffer   string
+	readinessSent  bool
+	trustSent      bool
+	lastPlainScreen string
+	ptyCols        int
+	ptyRows        int
+	resizeMu       sync.Mutex
+}
+
+// NewCursorAgent creates a new Cursor Agent CLI agent
+func NewCursorAgent() *CursorAgent {
+	return &CursorAgent{
+		name: "Cursor Agent",
+	}
+}
+
+// Name returns the agent name
+func (a *CursorAgent) Name() string {
+	return a.name
+}
+
+// Detect checks if Cursor Agent CLI is installed
+func (a *CursorAgent) Detect() (bool, error) {
+	binary, ok := resolveCursorAgentBinary()
+	if !ok {
+		return false, nil
+	}
+	a.binary = binary
+	return true, nil
+}
+
+// Start launches the Cursor Agent CLI
+func (a *CursorAgent) Start(workDir string, program *tea.Program, cols, rows int) error {
+	if a.running {
+		return fmt.Errorf("agent already running")
+	}
+
+	if a.binary == "" {
+		binary, ok := resolveCursorAgentBinary()
+		if !ok {
+			return fmt.Errorf("cursor agent CLI not found on PATH (install cursor-agent or agent)")
+		}
+		a.binary = binary
+	}
+
+	a.workDir = workDir
+	a.program = program
+	a.outputBuffer = ""
+	a.readinessSent = false
+	a.trustSent = false
+	a.lastPlainScreen = ""
+
 	if cols <= 0 {
 		cols = 80
 	}
 	if rows <= 0 {
 		rows = 24
 	}
+	// Use exact pane dimensions — Cursor Agent is a full-screen TUI that positions
+	// relative to terminal height; inflating to 200 rows pushes UI off-screen.
+	a.vterm = vterm.New(cols, rows)
 
-	// Resize the PTY
-	err := pty.Setsize(a.pty, &pty.Winsize{
+	a.cmd = exec.Command(a.binary)
+	a.cmd.Dir = workDir
+
+	env := enhancePathForNode()
+	hasTerm := false
+	for i, e := range env {
+		if strings.HasPrefix(e, "TERM=") {
+			env[i] = "TERM=xterm-256color"
+			hasTerm = true
+			break
+		}
+	}
+	if !hasTerm {
+		env = append(env, "TERM=xterm-256color")
+	}
+	a.cmd.Env = env
+
+	ptmx, err := pty.Start(a.cmd)
+	if err != nil {
+		return fmt.Errorf("failed to start Cursor Agent CLI (command: %q in %s): %w", a.binary, workDir, err)
+	}
+	a.pty = ptmx
+
+	err = pty.Setsize(a.pty, &pty.Winsize{
 		Rows: uint16(rows),
 		Cols: uint16(cols),
 	})
 	if err != nil {
-		logDebug("[CodexAgent Resize] Failed to resize PTY to %dx%d: %v", cols, rows, err)
-		return fmt.Errorf("failed to resize PTY: %w", err)
+		logDebug("[CursorAgent Start] Warning: failed to set PTY size: %v", err)
+	}
+	logDebug("[CursorAgent Start] Set PTY size to %dx%d (cols x rows)", cols, rows)
+	a.ptyCols = cols
+	a.ptyRows = rows
+
+	a.running = true
+	logDebug("[CursorAgent Start] Agent started successfully")
+
+	go func() {
+		a.program.Send(messages.AgentStartedMsg{AgentName: a.name})
+		a.program.Send(messages.AgentStatusChangedMsg{
+			AgentName: a.name,
+			Status:    messages.StatusProcessing,
+		})
+	}()
+
+	go a.readOutput()
+	go a.refreshLoop()
+
+	return nil
+}
+
+func (a *CursorAgent) screenContent() string {
+	a.vtermMu.Lock()
+	defer a.vtermMu.Unlock()
+	return a.vterm.GetDisplayContent()
+}
+
+func (a *CursorAgent) plainScreen() string {
+	a.vtermMu.Lock()
+	defer a.vtermMu.Unlock()
+	return a.vterm.GetPlainContent()
+}
+
+// feedVTerm applies PTY output incrementally with selective full clears on frame resets.
+func (a *CursorAgent) feedVTerm(chunk []byte) {
+	a.vtermMu.Lock()
+	defer a.vtermMu.Unlock()
+
+	extraClear := func(c []byte) bool {
+		return a.trustSent && bytes.Contains(c, []byte("Composer")) &&
+			!bytes.Contains(c, []byte("Workspace Trust"))
+	}
+	feedVTermLocked(a.vterm, chunk, extraClear)
+}
+
+// refreshLoop pushes screen updates on a fixed cadence so PTY reads never block
+// the bubbletea event loop with a flood of AgentScreenRefreshMsg.
+func (a *CursorAgent) refreshLoop() {
+	ticker := time.NewTicker(300 * time.Millisecond)
+	defer ticker.Stop()
+
+	for range ticker.C {
+		if !a.running {
+			return
+		}
+
+		plainScreen := a.plainScreen()
+		if plainScreen == a.lastPlainScreen {
+			continue
+		}
+		a.lastPlainScreen = plainScreen
+
+		currentContent := a.screenContent()
+		if currentContent == a.lastContent {
+			continue
+		}
+		a.lastContent = currentContent
+
+		logDebug("[CursorAgent refreshLoop] Screen refresh tick")
+		a.program.Send(messages.AgentScreenRefreshMsg{
+			AgentName: a.name,
+		})
+	}
+}
+
+// ScreenSnapshot returns the current nested TUI frame for pane rendering.
+func (a *CursorAgent) ScreenSnapshot() string {
+	return a.screenContent()
+}
+
+// ScrollbackText returns cumulative session output preceding the live frame.
+func (a *CursorAgent) ScrollbackText() string {
+	return scrollbackFromOutput(a.outputBuffer, a.screenContent())
+}
+
+func (a *CursorAgent) readOutput() {
+	buf := make([]byte, 4096)
+
+	for {
+		_ = a.pty.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
+		n, err := a.pty.Read(buf)
+		_ = a.pty.SetReadDeadline(time.Time{})
+		if err != nil {
+			if ne, ok := err.(interface{ Timeout() bool }); ok && ne.Timeout() {
+				continue
+			}
+			if isTransientPTYErr(err) {
+				continue
+			}
+			if err == io.EOF {
+				a.running = false
+				a.program.Send(messages.AgentFinishedMsg{
+					AgentName: a.name,
+					ExitCode:  0,
+				})
+				a.program.Send(messages.AgentStatusChangedMsg{
+					AgentName: a.name,
+					Status:    messages.StatusCompleted,
+				})
+				return
+			}
+			a.program.Send(messages.AgentErrorMsg{
+				AgentName: a.name,
+				Error:     err,
+			})
+			return
+		}
+
+		if n > 0 {
+			rawOutput := buf[:n]
+			cleanedOutput := stripAgentSequences(rawOutput)
+
+			a.feedVTerm(cleanedOutput)
+
+			cleanForReadiness := stripBasicANSI(string(rawOutput))
+			a.outputBuffer += cleanForReadiness
+			if len(a.outputBuffer) > 128*1024 {
+				a.outputBuffer = a.outputBuffer[len(a.outputBuffer)-64*1024:]
+			}
+
+			// Ephemeral workspaces always trigger trust prompt — auto-accept since
+			// the temp dir is created by HyperMux for isolated agent work.
+			if !a.trustSent && strings.Contains(a.outputBuffer, "Workspace Trust Required") {
+				a.trustSent = true
+				go func() {
+					time.Sleep(400 * time.Millisecond)
+					if a.running && a.pty != nil {
+						logDebug("[CursorAgent] Auto-accepting workspace trust")
+						_, _ = a.pty.Write([]byte("a\r"))
+					}
+				}()
+			}
+
+			if !a.readinessSent && a.isReady() {
+				logDebug("[CursorAgent] Detected ready state, waiting briefly before signaling")
+				a.readinessSent = true
+
+				go func() {
+					time.Sleep(500 * time.Millisecond)
+					logDebug("[CursorAgent] Sending AgentReadyMsg after delay")
+					a.program.Send(messages.AgentReadyMsg{
+						AgentName: a.name,
+					})
+				}()
+			}
+		}
+	}
+}
+
+func (a *CursorAgent) SendInput(input string) error {
+	logDebug("[CursorAgent SendInput] Called with input: %q (len=%d)", input, len(input))
+
+	if !a.running || a.pty == nil {
+		return fmt.Errorf("agent not running")
 	}
 
-	// Resize the virtual terminal emulator
-	if a.vterm != nil {
-		a.vterm.Resize(cols, rows)
+	outputBefore := a.screenContent()
+	inputBytes := []byte(input)
+
+	n, err := a.pty.Write(inputBytes)
+	if err != nil {
+		return fmt.Errorf("failed to send input: %w", err)
+	}
+	if n != len(inputBytes) {
+		logDebug("[CursorAgent SendInput] WARNING: partial write (wrote %d of %d bytes)", n, len(inputBytes))
 	}
 
-	logDebug("[CodexAgent Resize] Successfully resized PTY and VT to %dx%d (cols x rows)", cols, rows)
+	time.Sleep(50 * time.Millisecond)
+
+	_, err = a.pty.Write([]byte("\r"))
+	if err != nil {
+		return fmt.Errorf("failed to send Enter: %w", err)
+	}
+
+	maxRetries := 2
+	for retry := 0; retry < maxRetries; retry++ {
+		time.Sleep(300 * time.Millisecond)
+		outputAfter := a.screenContent()
+
+		if outputAfter != outputBefore && len(outputAfter) > len(outputBefore) {
+			logDebug("[CursorAgent SendInput] Prompt submitted successfully (output changed)")
+			return nil
+		}
+
+		logDebug("[CursorAgent SendInput] No output change detected, retry %d/%d", retry+1, maxRetries)
+		_, err = a.pty.Write([]byte("\r"))
+		if err != nil {
+			return fmt.Errorf("failed to retry Enter: %w", err)
+		}
+	}
+
+	return nil
+}
+
+func (a *CursorAgent) SendRawInput(input []byte) error {
+	if !a.running || a.pty == nil {
+		return fmt.Errorf("agent not running")
+	}
+
+	_, err := a.pty.Write(input)
+	if err != nil {
+		return fmt.Errorf("failed to send raw input: %w", err)
+	}
+
+	return nil
+}
+
+func (a *CursorAgent) isReady() bool {
+	output := a.outputBuffer
+
+	if strings.Contains(output, "Workspace Trust Required") {
+		return false
+	}
+	if strings.Contains(output, "Trust this workspace") && !strings.Contains(output, "Composer") {
+		return false
+	}
+
+	hasCursor := strings.Contains(output, "Cursor") ||
+		strings.Contains(output, "Composer") ||
+		strings.Contains(output, "cursor-agent")
+	hasPrompt := strings.Contains(output, "Plan, search, build") ||
+		strings.Contains(output, "Run Everything") ||
+		strings.Contains(output, ">") ||
+		strings.Contains(output, "❯")
+
+	return hasCursor && hasPrompt
+}
+
+func (a *CursorAgent) Stop() error {
+	if !a.running {
+		return nil
+	}
+
+	a.running = false
+
+	if a.pty != nil {
+		a.pty.Close()
+	}
+
+	if a.cmd != nil && a.cmd.Process != nil {
+		a.cmd.Process.Kill()
+	}
+
+	return nil
+}
+
+func (a *CursorAgent) Resize(cols, rows int) error {
+	if !a.running || a.pty == nil {
+		return fmt.Errorf("agent not running")
+	}
+
+	prevCols, prevRows := a.ptyCols, a.ptyRows
+	err := resizePTYWindow(a.pty, a.vterm, cols, rows, &a.ptyCols, &a.ptyRows, &a.resizeMu)
+	if err != nil {
+		return err
+	}
+	if a.ptyCols != prevCols || a.ptyRows != prevRows {
+		a.lastPlainScreen = ""
+	}
+
+	logDebug("[CursorAgent Resize] Successfully resized PTY and VT to %dx%d (cols x rows)", cols, rows)
 	return nil
 }

@@ -97,7 +97,7 @@ info:
 	@echo "Architecture:"
 	@echo "  cmd/hypermux/     - Main entry point"
 	@echo "  internal/app/     - Application model and state"
-	@echo "  internal/agent/   - Agent implementations (Claude, Copilot, Codex)"
+	@echo "  internal/agent/   - Agent implementations (Claude, Copilot, Codex, Cursor)"
 	@echo "  internal/components/ - UI components (panes, input, status)"
 	@echo "  internal/workspace/  - Ephemeral workspace management"
 	@echo "  internal/messages/   - Bubbletea message types"

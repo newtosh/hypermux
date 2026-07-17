@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"log"
@@ -18,6 +19,28 @@ func logDebug(format string, args ...interface{}) {
 	if debugMode {
 		log.Printf("[Workspace] "+format, args...)
 	}
+}
+
+// generateWorkspaceHash creates a deterministic hash for a source directory
+// This allows workspaces to be persistent and reused across sessions
+func generateWorkspaceHash(sourceDir string) (string, error) {
+	absPath, err := filepath.Abs(sourceDir)
+	if err != nil {
+		return "", fmt.Errorf("failed to get absolute path: %w", err)
+	}
+
+	hash := sha256.Sum256([]byte(absPath))
+	// Use first 8 bytes as hex (16 characters) for readability
+	return hex.EncodeToString(hash[:8]), nil
+}
+
+// getPersistentWorkspaceDir returns the base directory for persistent workspaces
+func getPersistentWorkspaceDir() (string, error) {
+	homeDir, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("failed to get home directory: %w", err)
+	}
+	return filepath.Join(homeDir, ".hypermux", "workspaces"), nil
 }
 
 // FileState tracks the state of a file for change detection
@@ -142,6 +165,113 @@ func NewEphemeralWorkspace(sourceDir, agentName string, config Config) (*Ephemer
 	}
 
 	logDebug("Workspace %s initialized with %d files", id, len(ws.fileStates))
+
+	return ws, nil
+}
+
+// NewPersistentWorkspace creates or reuses a persistent workspace
+// The workspace path is deterministic based on the source directory hash
+func NewPersistentWorkspace(sourceDir, agentName string, config Config) (*EphemeralWorkspace, error) {
+	// Generate deterministic hash
+	projectHash, err := generateWorkspaceHash(sourceDir)
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate workspace hash: %w", err)
+	}
+
+	// Generate workspace ID and path
+	id := fmt.Sprintf("%s-%s", projectHash, agentName)
+	baseDir, err := getPersistentWorkspaceDir()
+	if err != nil {
+		return nil, err
+	}
+	workDir := filepath.Join(baseDir, id)
+
+	logDebug("Checking for existing workspace at %s", workDir)
+
+	// Check if workspace already exists
+	if _, err := os.Stat(workDir); err == nil {
+		logDebug("Found existing workspace %s, reusing", id)
+		return loadExistingWorkspace(workDir, sourceDir, agentName, id, config)
+	} else if !os.IsNotExist(err) {
+		return nil, fmt.Errorf("failed to check workspace existence: %w", err)
+	}
+
+	// Create new workspace
+	logDebug("Creating new persistent workspace %s", id)
+
+	// Create workspace directory
+	if err := os.MkdirAll(workDir, 0755); err != nil {
+		return nil, fmt.Errorf("failed to create workspace directory: %w", err)
+	}
+
+	// Load ignore patterns from source directory
+	ignore := NewIgnorePatterns()
+	if err := ignore.LoadFromDir(sourceDir); err != nil {
+		os.RemoveAll(workDir)
+		return nil, fmt.Errorf("failed to load ignore patterns: %w", err)
+	}
+
+	logDebug("Loaded %d ignore patterns", ignore.PatternCount())
+
+	ws := &EphemeralWorkspace{
+		ID:             id,
+		SourceDir:      sourceDir,
+		WorkDir:        workDir,
+		AgentName:      agentName,
+		Config:         config,
+		ignore:         ignore,
+		fileStates:     make(map[string]*FileState),
+		created:        time.Now(),
+		sourceSnapshot: make(map[string]*FileState),
+		conflictFiles:  make(map[string]bool),
+	}
+
+	// Copy source files to workspace
+	if err := ws.copySourceToWorkspace(); err != nil {
+		os.RemoveAll(workDir)
+		return nil, fmt.Errorf("failed to copy source files: %w", err)
+	}
+
+	// Take snapshot of initial state
+	if err := ws.refreshFileStates(); err != nil {
+		os.RemoveAll(workDir)
+		return nil, fmt.Errorf("failed to snapshot file states: %w", err)
+	}
+
+	logDebug("Persistent workspace %s initialized with %d files", id, len(ws.fileStates))
+
+	return ws, nil
+}
+
+// loadExistingWorkspace loads and reuses an existing workspace
+func loadExistingWorkspace(workDir, sourceDir, agentName, id string, config Config) (*EphemeralWorkspace, error) {
+	logDebug("Loading existing workspace from %s", workDir)
+
+	// Load ignore patterns from source directory
+	ignore := NewIgnorePatterns()
+	if err := ignore.LoadFromDir(sourceDir); err != nil {
+		return nil, fmt.Errorf("failed to load ignore patterns: %w", err)
+	}
+
+	ws := &EphemeralWorkspace{
+		ID:             id,
+		SourceDir:      sourceDir,
+		WorkDir:        workDir,
+		AgentName:      agentName,
+		Config:         config,
+		ignore:         ignore,
+		fileStates:     make(map[string]*FileState),
+		created:        time.Now(), // Use current time as "loaded" time
+		sourceSnapshot: make(map[string]*FileState),
+		conflictFiles:  make(map[string]bool),
+	}
+
+	// Refresh file states to load current workspace state
+	if err := ws.refreshFileStates(); err != nil {
+		return nil, fmt.Errorf("failed to load workspace state: %w", err)
+	}
+
+	logDebug("Loaded existing workspace %s with %d files", id, len(ws.fileStates))
 
 	return ws, nil
 }

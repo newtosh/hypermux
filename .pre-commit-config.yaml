@@ -22,7 +22,7 @@ repos:
 
   # Comprehensive Go linting
   - repo: https://github.com/golangci/golangci-lint
-    rev: v1.55.2
+    rev: v1.64.8
     hooks:
       - id: golangci-lint
         name: Lint Go code

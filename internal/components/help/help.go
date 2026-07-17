@@ -232,7 +232,7 @@ func (m Model) renderTabContent(width int) string {
 		lines = append(lines, renderEntry(":start", "Start agent with ephemeral workspace"))
 		lines = append(lines, renderEntry(":stop", "Stop agent and cleanup workspace"))
 		lines = append(lines, renderEntry(":restart", "Restart agent with fresh workspace"))
-		lines = append(lines, renderEntry(":agent <name>", "Switch agent (claude, copilot, codex)"))
+		lines = append(lines, renderEntry(":agent <name>", "Switch agent (claude, copilot, codex, cursor)"))
 		lines = append(lines, renderEntry(":default <name>", "Set default agent"))
 		lines = append(lines, renderEntry(":diff", "Show diff viewer for file changes"))
 		lines = append(lines, renderEntry(":apply", "Apply all pending changes"))

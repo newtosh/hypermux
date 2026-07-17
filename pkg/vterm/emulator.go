@@ -47,6 +47,84 @@ func (e *Emulator) GetContent() string {
 	return strings.Join(lines, "\n")
 }
 
+// GetDisplayContent returns screen content suitable for embedding in HyperMux panes.
+// Background colors are omitted to prevent bleed/grey-bar artifacts in lipgloss viewports.
+func (e *Emulator) GetDisplayContent() string {
+	return strings.Join(e.GetDisplayLines(), "\n")
+}
+
+// GetDisplayLines is like GetLines but omits background colors and cursor styling artifacts.
+func (e *Emulator) GetDisplayLines() []string {
+	var lines []string
+
+	cursor := e.term.Cursor()
+	cursorVisible := e.term.CursorVisible()
+
+	for row := 0; row < e.height; row++ {
+		var line strings.Builder
+		var lastFG vt10x.Color = vt10x.DefaultFG
+		var lastMode int16 = 0
+
+		for col := 0; col < e.width; col++ {
+			cell := e.term.Cell(col, row)
+
+			cellMode := cell.Mode
+			if cursorVisible && cursor.Y == row && cursor.X == col {
+				cellMode = cellMode &^ attrReverse
+			}
+
+			if cell.FG != lastFG || cellMode != lastMode {
+				line.WriteString(e.buildDisplayANSISequence(cell.FG, cellMode))
+				lastFG = cell.FG
+				lastMode = cellMode
+			}
+
+			line.WriteRune(cell.Char)
+		}
+
+		if lastFG != vt10x.DefaultFG || lastMode != 0 {
+			line.WriteString("\x1b[0m")
+		}
+
+		lineStr := strings.TrimRight(line.String(), " ")
+		lines = append(lines, lineStr)
+	}
+
+	for len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+
+	return lines
+}
+
+// buildDisplayANSISequence creates foreground-only ANSI (no background colors).
+func (e *Emulator) buildDisplayANSISequence(fg vt10x.Color, mode int16) string {
+	var parts []string
+	parts = append(parts, "0")
+
+	if mode&attrBold != 0 {
+		parts = append(parts, "1")
+	}
+	if mode&attrItalic != 0 {
+		parts = append(parts, "3")
+	}
+	if mode&attrUnderline != 0 {
+		parts = append(parts, "4")
+	}
+	if mode&attrBlink != 0 {
+		parts = append(parts, "5")
+	}
+	if mode&attrReverse != 0 {
+		parts = append(parts, "7")
+	}
+
+	if fg != vt10x.DefaultFG {
+		parts = append(parts, e.colorToANSI(fg, true))
+	}
+
+	return fmt.Sprintf("\x1b[%sm", strings.Join(parts, ";"))
+}
+
 // GetLines extracts the current screen content as individual lines with ANSI colors
 func (e *Emulator) GetLines() []string {
 	var lines []string

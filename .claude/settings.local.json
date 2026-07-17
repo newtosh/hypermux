@@ -26,7 +26,11 @@
       "Bash(copilot --version:*)",
       "Bash(copilot explain:*)",
       "Bash(copilot:*)",
-      "Bash(TERM=dumb timeout 3 copilot:*)"
+      "Bash(TERM=dumb timeout 3 copilot:*)",
+      "Bash(env)",
+      "Bash(~/obsidian/DevRel/HyperMux/Known Issues.md)",
+      "Bash(~/obsidian/DevRel/HyperMux/Persistent Workspaces Design.md)",
+      "Bash(find:*)"
     ]
   }
 }

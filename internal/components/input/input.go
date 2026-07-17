@@ -110,7 +110,7 @@ func New() Model {
 	ta.Placeholder = "Enter prompt..."
 	ta.CharLimit = 5000 // Increased for multi-line
 	// Don't set height here - we'll adjust it dynamically based on content
-	ta.MaxHeight = 10 // Max 10 lines as specified
+	ta.MaxHeight = 5 // Max 5 lines for compact display
 	ta.SetWidth(80)
 	ta.Focus()
 
@@ -146,8 +146,41 @@ func New() Model {
 // SetWidth updates the input width
 func (m *Model) SetWidth(width int) {
 	m.width = width
-	// Set textarea to full available width - we'll handle link indicator positioning in View()
-	m.textarea.SetWidth(width - 4) // Account for padding/border only
+
+	// Calculate prefix width that will be added in View()
+	// Note: Unicode chars and nerd fonts may have variable width, so add buffer
+
+	// State indicator: "▌X▐ " where ▌/▐ are wide chars
+	stateIndicatorWidth := 4
+
+	// Label: "Prompt: " = 8, "Command: " = 9 - use max
+	labelWidth := 9
+
+	// Link indicator: only shown when multiple panes exist
+	// Format: "\uf0c1 ●○ " (nerd font icon + space + dots + space)
+	linkIndicatorWidth := 0
+	if len(m.linkStates) > 1 {
+		// Nerd font icon (2 visual width) + space (1) + dots (N) + space (1)
+		// Wide chars like ● and ○ may be 2 chars each
+		linkIndicatorWidth = 4 + (len(m.linkStates) * 2)
+	}
+
+	totalPrefixWidth := linkIndicatorWidth + stateIndicatorWidth + labelWidth
+
+	// Available content width = total width - 2 (for left/right borders)
+	contentWidth := width - 2
+	if contentWidth < 20 {
+		contentWidth = 20
+	}
+
+	// Textarea width = content width - prefix width
+	// Subtract a bit more for safety margin with Unicode rendering
+	textareaWidth := contentWidth - totalPrefixWidth - 2
+	if textareaWidth < 10 {
+		textareaWidth = 10
+	}
+
+	m.textarea.SetWidth(textareaWidth)
 }
 
 // SetChordMode updates the chord mode state
@@ -295,14 +328,14 @@ func (m *Model) resetHistoryNavigation() {
 	m.tempInput = ""
 }
 
-// updateHeight adjusts textarea height based on content (1-10 lines)
+// updateHeight adjusts textarea height based on content (1-5 lines)
 func (m *Model) updateHeight() {
 	lineCount := m.textarea.LineCount()
 	if lineCount < 1 {
 		lineCount = 1
 	}
-	if lineCount > 10 {
-		lineCount = 10
+	if lineCount > 5 {
+		lineCount = 5
 	}
 	m.textarea.SetHeight(lineCount)
 }

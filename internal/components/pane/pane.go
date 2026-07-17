@@ -64,11 +64,10 @@ func (m *Model) SetSize(width, height int) {
 	// Account for borders, header, and footer (if workspace is active)
 	contentWidth := width - 4
 	contentHeight := height - 4
-
-	// Reserve space for footer if workspace is active
 	if m.workspaceID != "" {
-		contentHeight -= 2 // Separator + footer line
+		contentHeight -= 2 // workspace footer
 	}
+	contentHeight -= 2 // pane header + separator above viewport
 
 	if contentWidth < 1 {
 		contentWidth = 1
@@ -170,6 +169,79 @@ func (m *Model) SetContent(content string) {
 	}
 }
 
+// trimTrailingEmptyLines removes blank lines from the end of agent screen output.
+func trimTrailingEmptyLines(content string) string {
+	lines := strings.Split(content, "\n")
+	for len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	return strings.Join(lines, "\n")
+}
+
+// alignScreenToBottom pads short content so agent prompts anchor at the pane foot.
+func alignScreenToBottom(content string, viewportHeight int) string {
+	if viewportHeight < 1 {
+		viewportHeight = 1
+	}
+
+	lines := strings.Split(content, "\n")
+	for len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+
+	if len(lines) < viewportHeight {
+		pad := make([]string, viewportHeight-len(lines))
+		lines = append(pad, lines...)
+	}
+
+	return strings.Join(lines, "\n")
+}
+
+func joinScreenContent(scrollback, live string) string {
+	live = trimTrailingEmptyLines(live)
+	scrollback = strings.TrimRight(scrollback, "\n")
+
+	// Interactive prompts must show only the live frame — scrollback duplicates menus.
+	if isInteractivePrompt(live) {
+		return live
+	}
+
+	switch {
+	case scrollback == "":
+		return live
+	case live == "":
+		return scrollback
+	default:
+		return scrollback + "\n" + live
+	}
+}
+
+func isInteractivePrompt(content string) bool {
+	plain := strings.ToLower(content)
+	return strings.Contains(plain, "trust this folder") ||
+		strings.Contains(plain, "workspace trust required") ||
+		strings.Contains(plain, "yes, i trust") ||
+		strings.Contains(plain, "enter to confirm") ||
+		strings.Contains(plain, "trust this workspace")
+}
+
+// SetAgentScreenContent replaces pane content for nested agent TUIs.
+// Scrollback holds prior session output; live is the current nested TUI frame.
+func (m *Model) SetAgentScreenContent(live, scrollback string) {
+	wasAtBottom := m.viewport.AtBottom() || m.viewport.ScrollPercent() >= 0.95
+
+	content := joinScreenContent(scrollback, live)
+	content = alignScreenToBottom(content, m.viewport.Height)
+
+	m.Output.Reset()
+	m.Output.WriteString(content)
+	m.viewport.SetContent(content)
+
+	if wasAtBottom {
+		m.viewport.GotoBottom()
+	}
+}
+
 // ClearOutput clears the pane output
 func (m *Model) ClearOutput() {
 	m.Output.Reset()
@@ -207,8 +279,16 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
 		if m.focused {
-			// Allow scrolling in focused pane
 			m.viewport, cmd = m.viewport.Update(msg)
+		}
+	case tea.MouseMsg:
+		if m.focused {
+			switch msg.Button {
+			case tea.MouseButtonWheelUp:
+				m.viewport.LineUp(3)
+			case tea.MouseButtonWheelDown:
+				m.viewport.LineDown(3)
+			}
 		}
 	}
 
@@ -656,4 +736,9 @@ func (m *Model) ScrollToTop() {
 // ScrollToBottom jumps to the bottom of the viewport
 func (m *Model) ScrollToBottom() {
 	m.viewport.GotoBottom()
+}
+
+// ViewportAtBottom reports whether the viewport is following the latest output.
+func (m Model) ViewportAtBottom() bool {
+	return m.viewport.AtBottom() || m.viewport.ScrollPercent() >= 0.95
 }

@@ -16,7 +16,7 @@ See [FONTS.md](FONTS.md) for detailed installation instructions and troubleshoot
 ## Features
 
 - **Multi-Pane Interface** - Work with multiple AI agents simultaneously
-- **AI Agent Support** - Claude Code, GitHub Copilot CLI, OpenAI Codex
+- **AI Agent Support** - Claude Code, GitHub Copilot CLI, OpenAI Codex, Cursor Agent CLI
 - **Ephemeral Workspaces** - Isolated temp directories for safe experimentation
 - **Interactive Diff Viewer** - Review and selectively apply/drop changes
 - **Scroll Mode** - Navigate agent output history with vim-style keys
