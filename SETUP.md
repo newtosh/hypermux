@@ -14,7 +14,7 @@ make build
 ./hypermux
 ```
 
-That's it! The pre-commit hook is already in place.
+That's it! For automated commit checks, see [The Pre-commit Hook](#the-pre-commit-hook) below.
 
 ## Enhanced Setup (Recommended)
 
@@ -38,9 +38,7 @@ brew install golangci-lint
 # Arch: sudo pacman -S golangci-lint
 ```
 
-### 2. (Optional) Install Pre-commit Framework
-
-The basic git hook is already installed, but for the full pre-commit framework:
+### 2. Install Pre-commit (recommended)
 
 ```bash
 # Using pip
@@ -49,12 +47,15 @@ pip install pre-commit
 # Or using brew (macOS)
 brew install pre-commit
 
-# Install hooks
-pre-commit install
+# Install git hook (once per clone)
+make pre-commit-install
+# or: pre-commit install
 
 # Run manually on all files
-pre-commit run --all-files
+make pre-commit
 ```
+
+Pre-commit runs **fast** checks only (fmt, lint, unit tests). Integration/browser tests stay in CI — see [docs/testing.md](docs/testing.md).
 
 ### 3. Verify Setup
 
@@ -91,14 +92,16 @@ git push origin feature/my-feature
 
 ### The Pre-commit Hook
 
-The hook at `.git/hooks/pre-commit` automatically runs before each commit:
+After `make pre-commit-install`, `.git/hooks/pre-commit` runs before each commit:
 
-1.  **Formatting** - `go fmt` on all Go files
-2.  **Import Organization** - `goimports` (if installed)
-3.  **Static Analysis** - `go vet`
-4.  **Dependency Cleanup** - `go mod tidy`
-5.  **Linting** - `golangci-lint` (if installed)
-6.  **Tests** - `go test ./... -short`
+1. **Formatting** — `gofmt` (auto-fix)
+2. **Imports** — `goimports` (auto-fix)
+3. **Unit tests** — `go test ./...` (no integration tag)
+4. **Linting** — `golangci-lint`
+5. **File hygiene** — trailing whitespace, EOF, YAML, merge conflicts, private keys
+6. **Markdown** — `markdownlint` on user-facing docs (excludes `WORKLOG.md`, `.claude/`)
+
+Integration and browser tests are **not** in pre-commit — they run in GitHub Actions (see [docs/testing.md](docs/testing.md)).
 
 If any check fails, the commit is aborted with helpful error messages.
 
@@ -176,11 +179,13 @@ If you see "TypeError: fetch failed" or "Execution failed: fetch failed" when us
 **Cause**: Copilot's MCP (Model Context Protocol) server configuration may reference absolute paths or file:// URLs that don't exist in the temporary workspace directory.
 
 **Workarounds**:
+
 1. **Use relative paths in MCP configuration**: Ensure your `~/.config/github-copilot/config.json` MCP server paths use relative paths or environment variables
 2. **Disable problematic MCP servers**: Temporarily remove MCP server configurations that reference project-specific paths
 3. **Use Claude or Codex agents**: These agents may handle ephemeral workspaces differently
 
 **Example**: If your MCP config references `/specific/project/path`, change it to use `$PWD` or relative paths:
+
 ```json
 {
   "mcpServers": {

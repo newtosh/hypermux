@@ -58,9 +58,9 @@ func main() {
 
 	// Create program with options
 	p := tea.NewProgram(
-		&model,                    // Pass pointer to model
-		tea.WithAltScreen(),       // Use alternate screen buffer
-		tea.WithMouseAllMotion(),  // Mouse wheel + cell motion for pane scrollback
+		&model,                   // Pass pointer to model
+		tea.WithAltScreen(),      // Use alternate screen buffer
+		tea.WithMouseAllMotion(), // Mouse wheel + cell motion for pane scrollback
 	)
 
 	// Set program reference for agent communication

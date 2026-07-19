@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Lint, unit, build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: golangci-lint
+        run: |
+          go install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.64.8
+          golangci-lint run --timeout=5m
+
+      - name: Unit tests
+        run: go test ./... -count=1 -timeout=90s
+
+      - name: Build
+        run: go build -o hypermux ./cmd/hypermux
+
+  integration:
+    name: Integration (Tuile + browser)
+    runs-on: ubuntu-latest
+    needs: check
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout Tuile (testkit dependency)
+        uses: actions/checkout@v4
+        with:
+          repository: newtosh/tuile
+          ref: main
+          path: tuile
+
+      - name: Point go.mod replace at checked-out Tuile
+        run: go mod edit -replace=github.com/newtosh/tuile=$GITHUB_WORKSPACE/tuile
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: browser-actions/setup-chrome@v1
+
+      - name: Build HyperMux
+        run: go build -o hypermux ./cmd/hypermux
+
+      - name: Browser parity + dual-agent trust smoke
+        env:
+          HYPERMUX_CI: "1"
+        run: |
+          go test -tags=integration ./test/integration/... \
+            -run 'TestHypermuxBrowser|TrustAndBorders' \
+            -count=1 -timeout=10m -v
+
+      - name: Agent trust permutations (skip when CLIs absent)
+        env:
+          HYPERMUX_CI: "1"
+        run: |
+          go test -tags=integration ./test/integration/... \
+            -run 'TrustPermutations' \
+            -count=1 -timeout=10m -v

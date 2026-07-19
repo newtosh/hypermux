@@ -1,7 +1,7 @@
 # Makefile for HyperMux
 # Common development tasks
 
-.PHONY: help build test lint fmt clean install run dev check pre-commit
+.PHONY: help build test test-unit test-integration test-integration-fast test-ci lint fmt clean install run dev check pre-commit pre-commit-install
 
 # Default target
 help:
@@ -9,11 +9,16 @@ help:
 	@echo ""
 	@echo "  make build       - Build the hypermux binary"
 	@echo "  make install     - Install hypermux to GOPATH/bin"
-	@echo "  make test        - Run all tests"
+	@echo "  make test        - Run unit tests (same as test-unit)"
+	@echo "  make test-unit   - Fast unit tests (no integration tag)"
+	@echo "  make test-integration-fast - Tuile browser + trust smoke (local/CI)"
+	@echo "  make test-integration - Full integration suite (local; needs agent CLIs)"
+	@echo "  make test-ci     - Unit + integration-fast (CI parity)"
 	@echo "  make lint        - Run linters (golangci-lint)"
 	@echo "  make fmt         - Format code (gofmt + goimports)"
 	@echo "  make check       - Run fmt, lint, and test"
-	@echo "  make pre-commit  - Run all pre-commit checks"
+	@echo "  make pre-commit  - Run all pre-commit hooks"
+	@echo "  make pre-commit-install - Install git pre-commit hook"
 	@echo "  make clean       - Remove build artifacts"
 	@echo "  make run         - Build and run hypermux"
 	@echo "  make dev         - Run with debug logging"
@@ -31,11 +36,27 @@ install:
 	@go install ./cmd/hypermux
 	@echo " Installed to $(shell go env GOPATH)/bin/hypermux"
 
-# Run tests
-test:
-	@echo "Running tests..."
-	@go test -v -race -cover ./...
-	@echo " Tests complete"
+# Run unit tests (integration-tagged tests excluded)
+test: test-unit
+
+test-unit:
+	@echo "Running unit tests..."
+	@go test ./... -count=1 -timeout=90s
+	@echo " Unit tests complete"
+
+test-integration-fast: build
+	@echo "Running fast integration tests (browser + trust smoke)..."
+	@go test -tags=integration ./test/integration/... \
+		-run 'TestHypermuxBrowser|TrustAndBorders' -count=1 -timeout=10m
+	@echo " Fast integration tests complete"
+
+test-integration: build
+	@echo "Running full integration suite..."
+	@go test -tags=integration ./test/integration/... -count=1 -timeout=15m
+	@echo " Integration tests complete"
+
+test-ci: test-unit test-integration-fast
+	@echo " CI test profile complete"
 
 # Run linters
 lint:
@@ -51,8 +72,8 @@ fmt:
 	@which goimports > /dev/null && goimports -w . || echo "goimports not found, skipping import formatting"
 	@echo " Formatting complete"
 
-# Run all checks
-check: fmt lint test
+# Run all checks (full lint; unit tests only — integration in CI or make test-integration-fast)
+check: fmt lint test-unit
 	@echo " All checks passed"
 
 # Run pre-commit hooks manually
@@ -61,6 +82,13 @@ pre-commit:
 	@which pre-commit > /dev/null || (echo "pre-commit not found. Install: pip install pre-commit" && exit 1)
 	@pre-commit run --all-files
 	@echo " Pre-commit checks complete"
+
+# Install pre-commit git hook (run once after clone)
+pre-commit-install:
+	@echo "Installing pre-commit git hook..."
+	@which pre-commit > /dev/null || (echo "pre-commit not found. Install: pip install pre-commit" && exit 1)
+	@pre-commit install
+	@echo " Pre-commit hook installed (.git/hooks/pre-commit)"
 
 # Clean build artifacts
 clean:

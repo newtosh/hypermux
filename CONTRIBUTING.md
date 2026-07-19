@@ -14,37 +14,37 @@ By participating in this project, you agree to maintain a respectful and collabo
 - A [Nerd Font](https://www.nerdfonts.com/) patched font installed and configured in your terminal (see [FONTS.md](FONTS.md))
 - At least one AI CLI tool (Claude Code, GitHub Copilot CLI, or OpenAI Codex)
 - Git
-- (Optional) golangci-lint for linting: https://golangci-lint.run/usage/install/
+- (Optional) golangci-lint for linting: <https://golangci-lint.run/usage/install/>
 - (Optional) goimports for import formatting: `go install golang.org/x/tools/cmd/goimports@latest`
-- (Optional) pre-commit for automated checks: `pip install pre-commit`
+- (Recommended) pre-commit for automated checks: `pip install pre-commit && make pre-commit-install`
 
 ### Setting Up Your Development Environment
 
 1. Clone the repository
+
 ```bash
 git clone https://github.com/jonn/hypermux.git
 cd hypermux
 ```
 
 2. Install dependencies
+
 ```bash
 go mod download
 ```
 
 3. Build the project
+
 ```bash
 make build
 # or: go build -o hypermux ./cmd/hypermux
 ```
 
-4. (Optional) Set up pre-commit hooks
-```bash
-# Using pre-commit framework (recommended)
-pip install pre-commit
-pre-commit install
+4. Install pre-commit hooks (recommended)
 
-# Or use the basic git hook (already in place)
-# The hook at .git/hooks/pre-commit runs automatically
+```bash
+pip install pre-commit
+make pre-commit-install
 ```
 
 ## Project Architecture
@@ -91,12 +91,14 @@ hypermux/
 ### Key Components
 
 #### 1. Application Model (`internal/app/model.go`)
+
 - Implements Bubbletea's `tea.Model` interface
 - Central state machine managing all UI components
 - Handles multi-pane layout, focus management, command routing
 - Coordinates agents, workspaces, and watchers
 
 #### 2. Agent System (`internal/agent/`)
+
 - **Interface**: `Agent` defines Start(), Stop(), SendInput(), SendRawInput(), Resize()
 - **Implementations**: ClaudeAgent, CopilotAgent, CodexAgent, MockAgent
 - Each agent manages:
@@ -105,6 +107,7 @@ hypermux/
   - Async output streaming via Bubbletea messages
 
 #### 3. Workspace System (`internal/workspace/`)
+
 - **EphemeralWorkspace**: Temporary git-tracked workspace per agent
 - **Watcher**: Polls file changes every 500ms, sends notifications
 - **DiffComputer**: Computes git diffs for the diff viewer
@@ -112,6 +115,7 @@ hypermux/
 - **ConflictDetector**: Detects uncommitted changes before sync
 
 #### 4. UI Components (`internal/components/`)
+
 - **Pane**: Renders agent output, handles scrolling, displays workspace stats
 - **Input**: Dual-mode (prompt/command) input with history
 - **DiffViewer**: Syntax-highlighted diff viewer with apply/drop actions
@@ -119,7 +123,9 @@ hypermux/
 - **Help**: Overlay showing command list and keybindings
 
 #### 5. Message System (`internal/messages/`)
+
 Async communication via Bubbletea messages:
+
 - `AgentOutputMsg`: Streamed output from agent
 - `AgentStatusChangedMsg`: Idle, Processing, WaitingInput, Completed, Error
 - `WorkspaceFileChangedMsg`: File modified, added, or deleted
@@ -155,6 +161,7 @@ Async communication via Bubbletea messages:
 ### Development Workflow
 
 1. Create a new branch for your changes
+
 ```bash
 git checkout -b feature/my-feature
 ```
@@ -162,6 +169,7 @@ git checkout -b feature/my-feature
 2. Make your modifications following the architecture
 
 3. Format and lint your code
+
 ```bash
 make fmt      # Format code
 make lint     # Run linters
@@ -170,18 +178,21 @@ make test     # Run tests
 ```
 
 4. Test your changes thoroughly
+
 ```bash
 make run      # Build and run
 make dev      # Run with DEBUG=1 for logging
 ```
 
 5. Commit your changes (pre-commit hook runs automatically)
+
 ```bash
 git add .
 git commit -m "Description of changes"
 ```
 
 6. Push and submit a pull request
+
 ```bash
 git push origin feature/my-feature
 ```
@@ -189,12 +200,15 @@ git push origin feature/my-feature
 ## Code Quality Standards
 
 ### Formatting
+
 - Use `gofmt` for code formatting (enforced by pre-commit)
 - Use `goimports` for import organization
 - Follow standard Go naming conventions
 
 ### Linting
+
 We use `golangci-lint` with the following enabled linters:
+
 - `errcheck` - Check for unchecked errors
 - `gosimple` - Simplification suggestions
 - `govet` - Static analysis
@@ -205,13 +219,16 @@ We use `golangci-lint` with the following enabled linters:
 - And more (see `.golangci.yml`)
 
 ### Testing
+
 - Write tests for new features
 - Maintain or improve test coverage
 - Run `go test ./...` before committing
 - Use `MockAgent` for testing agent interactions
 
 ### Commit Messages
+
 Follow conventional commit format:
+
 - `feat:` New feature
 - `fix:` Bug fix
 - `docs:` Documentation changes
@@ -220,6 +237,7 @@ Follow conventional commit format:
 - `chore:` Maintenance tasks
 
 Example:
+
 ```
 feat: add multi-agent workspace synchronization
 
@@ -257,6 +275,7 @@ feat: add multi-agent workspace synchronization
 ## Testing
 
 ### Running Tests
+
 ```bash
 make test              # Run all tests
 go test ./...          # Same, but direct
@@ -265,6 +284,7 @@ go test -race ./...    # With race detector
 ```
 
 ### Writing Tests
+
 - Place tests in `*_test.go` files
 - Use table-driven tests for multiple cases
 - Mock external dependencies (file system, PTY, etc.)
@@ -273,27 +293,32 @@ go test -race ./...    # With race detector
 ## Debugging
 
 ### Enable Debug Logging
+
 ```bash
 DEBUG=1 ./hypermux
 # or: make dev
 ```
 
 Debug logs go to:
+
 - `hypermux-debug.log` - Main application
 - `hypermux-agent-debug.log` - Agent operations
 
 ### Common Issues
 
 **Agents not starting:**
+
 - Check if CLI is installed: `which claude` / `which copilot`
 - Enable debug logging to see PTY errors
 
 **File changes not detected:**
+
 - Check polling interval (500ms)
 - Verify workspace directory is writable
 - Check `.hxignore` patterns
 
 **UI rendering issues:**
+
 - Terminal must support 256 colors
 - Check terminal size: minimum 80x24
 - Try resizing terminal to trigger redraw

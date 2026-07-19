@@ -107,7 +107,7 @@ type Model struct {
 // New creates a new input model
 func New() Model {
 	ta := textarea.New()
-	ta.Placeholder = "Enter prompt..."
+	ta.Placeholder = "Ask anything..."
 	ta.CharLimit = 5000 // Increased for multi-line
 	// Don't set height here - we'll adjust it dynamically based on content
 	ta.MaxHeight = 5 // Max 5 lines for compact display
@@ -118,6 +118,10 @@ func New() Model {
 	ta.Cursor.SetMode(cursor.CursorBlink)
 	ta.Cursor.Style = lipgloss.NewStyle().
 		Foreground(lipgloss.Color("#00BFFF"))
+
+	// Match chrome band; default textarea uses black CursorLine / thick-border prompt.
+	ta.Prompt = ""
+	applyChromeTextareaStyles(&ta)
 
 	// Show line numbers is off by default, which is what we want
 	ta.ShowLineNumbers = false
@@ -143,39 +147,41 @@ func New() Model {
 	return m
 }
 
-// SetWidth updates the input width
-func (m *Model) SetWidth(width int) {
-	m.width = width
+func applyChromeTextareaStyles(ta *textarea.Model) {
+	base := lipgloss.NewStyle().Foreground(styles.ColorText)
+	placeholder := lipgloss.NewStyle().Foreground(styles.ColorTextDim)
+	eob := lipgloss.NewStyle().Foreground(styles.ColorTextDim)
 
-	// Calculate prefix width that will be added in View()
-	// Note: Unicode chars and nerd fonts may have variable width, so add buffer
+	style := textarea.Style{
+		Base:             base,
+		CursorLine:       base,
+		CursorLineNumber: placeholder,
+		EndOfBuffer:      eob,
+		LineNumber:       placeholder,
+		Placeholder:      placeholder,
+		Prompt:           base,
+		Text:             base,
+	}
+	ta.FocusedStyle = style
+	ta.BlurredStyle = style
+}
 
-	// State indicator: "▌X▐ " where ▌/▐ are wide chars
-	stateIndicatorWidth := 4
-
-	// Label: "Prompt: " = 8, "Command: " = 9 - use max
-	labelWidth := 9
-
-	// Link indicator: only shown when multiple panes exist
-	// Format: "\uf0c1 ●○ " (nerd font icon + space + dots + space)
-	linkIndicatorWidth := 0
-	if len(m.linkStates) > 1 {
-		// Nerd font icon (2 visual width) + space (1) + dots (N) + space (1)
-		// Wide chars like ● and ○ may be 2 chars each
-		linkIndicatorWidth = 4 + (len(m.linkStates) * 2)
+// SetWidth sets the outer visual width of the prompt bar in terminal cells.
+func (m *Model) SetWidth(outerWidth int) {
+	m.width = outerWidth
+	if outerWidth < 10 {
+		outerWidth = 10
 	}
 
-	totalPrefixWidth := linkIndicatorWidth + stateIndicatorWidth + labelWidth
-
-	// Available content width = total width - 2 (for left/right borders)
-	contentWidth := width - 2
-	if contentWidth < 20 {
-		contentWidth = 20
+	// Rounded border (2) + horizontal padding (2) — must match styles.ChromeHorizontalFrame.
+	const chromeOverhead = styles.ChromeHorizontalFrame
+	contentArea := outerWidth - chromeOverhead
+	if contentArea < 20 {
+		contentArea = 20
 	}
 
-	// Textarea width = content width - prefix width
-	// Subtract a bit more for safety margin with Unicode rendering
-	textareaWidth := contentWidth - totalPrefixWidth - 2
+	prefixWidth := m.prefixWidth()
+	textareaWidth := contentArea - prefixWidth
 	if textareaWidth < 10 {
 		textareaWidth = 10
 	}
@@ -233,11 +239,14 @@ func (m *Model) SetMode(mode InputMode) {
 	m.mode = mode
 	switch mode {
 	case ModeCommand:
-		m.textarea.Placeholder = "Enter command..."
+		m.textarea.Placeholder = "help"
+		m.textarea.Prompt = ":"
 	case ModeCommandOnly:
-		m.textarea.Placeholder = "Commands only (type : for help)..."
+		m.textarea.Placeholder = "commands only"
+		m.textarea.Prompt = ":"
 	default:
-		m.textarea.Placeholder = "Enter prompt..."
+		m.textarea.Placeholder = "Ask anything..."
+		m.textarea.Prompt = ""
 	}
 }
 
@@ -417,7 +426,7 @@ func (m *Model) Update(msg tea.Msg) (*Model, tea.Cmd) {
 	// Update the textarea (plain Enter is blocked above, Shift+Enter passes through)
 	m.textarea, cmd = m.textarea.Update(msg)
 
-	// Update height based on content (1-10 lines)
+	// Update height based on content (1-5 lines)
 	m.updateHeight()
 
 	// If the user typed something (value changed), reset history navigation
@@ -428,7 +437,20 @@ func (m *Model) Update(msg tea.Msg) (*Model, tea.Cmd) {
 	return m, cmd
 }
 
-// getStateIndicator returns the symbol and color for the current state
+// renderPrefix returns link dots and optional mode indicator (no text label).
+func (m Model) renderPrefix() string {
+	prefix := m.renderLinkIndicator()
+	if m.scrollMode || m.navMode || m.chordMode || m.mode == ModeCommand || m.mode == ModeCommandOnly {
+		prefix += m.renderStateIndicator()
+	}
+	return prefix
+}
+
+// prefixWidth measures the rendered prefix in cells.
+func (m Model) prefixWidth() int {
+	return lipgloss.Width(m.renderPrefix())
+}
+
 func (m Model) getStateIndicator() (symbol string, color lipgloss.Color) {
 	// Priority order: scroll > nav > chord > command > prompt
 	if m.scrollMode {
@@ -493,11 +515,13 @@ func (m Model) renderLinkIndicator() string {
 
 // View renders the input
 func (m Model) View() string {
-	var style lipgloss.Style
-	var labelText string
-	var labelColor lipgloss.Color
+	return m.viewWithOuterWidth(m.width)
+}
 
-	// Choose style and label based on mode
+// viewWithOuterWidth renders the prompt bar at a specific outer width in cells.
+func (m Model) viewWithOuterWidth(outerWidth int) string {
+	var style lipgloss.Style
+
 	switch m.mode {
 	case ModeCommand, ModeCommandOnly:
 		if m.focused {
@@ -505,72 +529,80 @@ func (m Model) View() string {
 		} else {
 			style = styles.InputCommandUnfocusedStyle
 		}
-		labelText = "Command: "
-		labelColor = styles.ColorCommand
 	default:
 		if m.focused {
 			style = styles.InputFocusedStyle
 		} else {
 			style = styles.InputStyle
 		}
-		labelText = "Prompt: "
-		labelColor = styles.ColorTextDim
 	}
 
-	// Override border color for special modes (priority: scroll > nav > chord)
 	if m.scrollMode {
-		style = style.BorderForeground(lipgloss.Color("#FFEB3B")) // Yellow
+		style = style.BorderForeground(lipgloss.Color("#FFEB3B"))
 	} else if m.navMode {
-		style = style.BorderForeground(lipgloss.Color("#4CAF50")) // Green
+		style = style.BorderForeground(lipgloss.Color("#4CAF50"))
 	} else if m.chordMode {
-		style = style.BorderForeground(lipgloss.Color("#00D9FF")) // Bright cyan
+		style = style.BorderForeground(lipgloss.Color("#00D9FF"))
 	}
 
-	stateIndicator := m.renderStateIndicator()
-	label := lipgloss.NewStyle().
-		Foreground(labelColor).
-		Render(labelText)
+	prefix := m.renderPrefix()
+	prefixWidth := lipgloss.Width(prefix)
 
-	linkIndicator := m.renderLinkIndicator()
-	textareaView := m.textarea.View()
-
-	// The width we receive (m.width) already accounts for the left margin
-	// We just need to account for the border itself (which lipgloss applies)
-	// The style.Width() sets the CONTENT width, and lipgloss adds border on top
-	contentWidth := m.width - 2 // -2 for left/right borders
-	if contentWidth < 20 {
-		contentWidth = 20
+	contentArea := outerWidth - styles.ChromeHorizontalFrame
+	if contentArea < 20 {
+		contentArea = 20
+	}
+	editorWidth := contentArea - prefixWidth
+	if editorWidth < 10 {
+		editorWidth = 10
 	}
 
-	// Build content with link indicator on the LEFT side (before state indicator)
-	textareaLines := strings.Split(textareaView, "\n")
-
-	// Calculate prefix width (link indicator + state indicator + label)
-	fullPrefixWidth := lipgloss.Width(linkIndicator + stateIndicator + label)
+	editor := m.renderEditorContent()
+	editorFg := styles.ColorTextDim
+	if m.mode == ModeCommand || m.mode == ModeCommandOnly {
+		editorFg = styles.ColorCommand
+	}
+	editorLines := strings.Split(editor, "\n")
 
 	var lines []string
-	for i, taLine := range textareaLines {
+	for i, editorLine := range editorLines {
+		var line string
 		if i == 0 {
-			// First line: link indicator + state indicator + label + textarea
-			lineContent := linkIndicator + stateIndicator + label + taLine
-			lines = append(lines, lineContent)
+			editorStyled := lipgloss.NewStyle().
+				Foreground(editorFg).
+				Width(editorWidth).
+				Render(editorLine)
+			line = prefix + editorStyled
 		} else {
-			// Subsequent lines: indent to align with textarea content
-			indent := strings.Repeat(" ", fullPrefixWidth)
-			lines = append(lines, indent+taLine)
+			line = lipgloss.NewStyle().
+				Foreground(editorFg).
+				Width(contentArea).
+				Render(strings.Repeat(" ", prefixWidth) + editorLine)
 		}
+		if pad := contentArea - lipgloss.Width(line); pad > 0 {
+			line += strings.Repeat(" ", pad)
+		}
+		lines = append(lines, line)
 	}
-
-	// If no lines, just show the prefix
 	if len(lines) == 0 {
-		lines = append(lines, linkIndicator+stateIndicator+label)
+		lines = append(lines, prefix)
 	}
 
-	content := strings.Join(lines, "\n")
+	return style.Render(strings.Join(lines, "\n"))
+}
 
-	return style.
-		Width(contentWidth).
-		Render(content)
+// renderEditorContent draws the editable region. Empty state avoids bubbles/textarea
+// placeholder rendering (adaptive black CursorLine background in browser viewers).
+func (m Model) renderEditorContent() string {
+	if m.textarea.Value() != "" {
+		return m.textarea.View()
+	}
+
+	text := m.textarea.Placeholder
+	if m.mode == ModeCommand || m.mode == ModeCommandOnly {
+		text = m.textarea.Prompt + text
+	}
+	return text
 }
 
 // Height returns the current height of the input component (including border)

@@ -237,7 +237,8 @@ func (m Model) renderTabContent(width int) string {
 		lines = append(lines, renderEntry(":diff", "Show diff viewer for file changes"))
 		lines = append(lines, renderEntry(":apply", "Apply all pending changes"))
 		lines = append(lines, renderEntry(":drop", "Drop all pending changes"))
-		lines = append(lines, renderEntry(":help", "Show command help"))
+		lines = append(lines, renderEntry(":trust", "Accept folder-trust prompts (all panes; auto on ephemeral)"))
+		lines = append(lines, renderEntry(":tab [n|all]", "Send Tab to agent (mode cycle); default=focused pane"))
 		lines = append(lines, renderEntry("Esc", "Exit command mode"))
 
 	case TabActions:
@@ -245,7 +246,8 @@ func (m Model) renderTabContent(width int) string {
 		lines = append(lines, "")
 		lines = append(lines, renderEntry("Enter", "Submit prompt to agent"))
 		lines = append(lines, renderEntry("Arrow keys", "Send to agent (when pane focused)"))
-		lines = append(lines, renderEntry("Tab", "Send Tab to agent (autocomplete)"))
+		lines = append(lines, renderEntry("Tab", "Focus pane (from prompt) or send Tab to agent (pane focused)"))
+		lines = append(lines, renderEntry("Shift+Tab", "Send Tab to focused agent (mode cycle) without leaving prompt"))
 		lines = append(lines, renderEntry("Ctrl+[", "Send Esc to agent (cancel)"))
 		lines = append(lines, renderEntry("1-9", "Send number to agent (menu select)"))
 		lines = append(lines, "")

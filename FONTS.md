@@ -18,6 +18,7 @@ Nerd Fonts are patched fonts that include additional glyphs and icons from popul
 1. **Download a Nerd Font** from [nerdfonts.com](https://www.nerdfonts.com/font-downloads)
 
 Recommended fonts:
+
 - [JetBrains Mono Nerd Font](https://www.nerdfonts.com/font-downloads) - Clean, modern coding font
 - [Fira Code Nerd Font](https://www.nerdfonts.com/font-downloads) - Popular with great ligatures
 - [Cascadia Code Nerd Font](https://www.nerdfonts.com/font-downloads) - Microsoft's coding font
@@ -26,6 +27,7 @@ Recommended fonts:
 2. **Install the font on your system**
 
 **macOS:**
+
 ```bash
 # Download and extract the font
 cd ~/Downloads
@@ -36,6 +38,7 @@ cp JetBrainsMono/*.ttf ~/Library/Fonts/
 ```
 
 **Linux:**
+
 ```bash
 # Download and install
 mkdir -p ~/.local/share/fonts
@@ -47,6 +50,7 @@ fc-cache -fv
 ```
 
 **Windows:**
+
 ```powershell
 # Download the font, then right-click .ttf files and select "Install"
 # Or use Chocolatey:
@@ -58,15 +62,19 @@ choco install nerd-fonts-jetbrainsmono
 Set your terminal to use the installed Nerd Font:
 
 **iTerm2 (macOS):**
+
 - Preferences → Profiles → Text → Font → Select "JetBrainsMono Nerd Font"
 
 **Terminal.app (macOS):**
+
 - Preferences → Profiles → Font → Change → Select "JetBrainsMono Nerd Font"
 
 **GNOME Terminal (Linux):**
+
 - Preferences → Profiles → Select profile → Text → Custom font → Select "JetBrainsMono Nerd Font"
 
 **Alacritty:**
+
 ```yaml
 # ~/.config/alacritty/alacritty.yml
 font:
@@ -76,6 +84,7 @@ font:
 ```
 
 **Kitty:**
+
 ```conf
 # ~/.config/kitty/kitty.conf
 font_family JetBrainsMono Nerd Font
@@ -83,6 +92,7 @@ font_size 12.0
 ```
 
 **Windows Terminal:**
+
 ```json
 // settings.json
 {
@@ -97,6 +107,7 @@ font_size 12.0
 ```
 
 **VS Code Terminal:**
+
 ```json
 // settings.json
 {
@@ -123,6 +134,7 @@ You should see properly rendered icons instead of empty boxes or question marks.
 ### Font looks different than expected
 
 **Solution:** Some Nerd Fonts have multiple variants (Regular, Mono, Propo). Try the "Mono" variant:
+
 - JetBrainsMono Nerd Font Mono
 - FiraCode Nerd Font Mono
 
@@ -131,6 +143,7 @@ You should see properly rendered icons instead of empty boxes or question marks.
 **Solution:** Ensure ligature support is enabled in your terminal. Some terminals require explicit configuration:
 
 **VS Code:**
+
 ```json
 {
     "terminal.integrated.fontLigatures": true
@@ -138,6 +151,7 @@ You should see properly rendered icons instead of empty boxes or question marks.
 ```
 
 **Kitty:**
+
 ```conf
 disable_ligatures never
 ```
@@ -165,7 +179,7 @@ For HyperMux, use the **Mono** variant for best results.
 If JetBrains Mono doesn't suit your preference, these alternatives work well:
 
 - **FiraCode Nerd Font** - Excellent ligature support
-- **Cascadia Code Nerd Font** - Clean, modern aesthetic  
+- **Cascadia Code Nerd Font** - Clean, modern aesthetic
 - **Hack Nerd Font** - Optimized for code readability
 - **Source Code Pro Nerd Font** - Adobe's coding font
 - **Inconsolata Nerd Font** - Compact and clear

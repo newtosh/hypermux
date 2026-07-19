@@ -1,0 +1,54 @@
+name: Integration (agent matrix)
+
+# Full dual-agent permutation E2E — requires agent CLIs on the runner.
+# Run manually from Actions tab or on a self-hosted runner with claude/copilot/codex/cursor installed.
+
+on:
+  workflow_dispatch:
+    inputs:
+      agents:
+        description: "Agent filter (optional), e.g. claude,cursor"
+        required: false
+        default: ""
+
+jobs:
+  permutations:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout Tuile (testkit dependency)
+        uses: actions/checkout@v4
+        with:
+          repository: newtosh/tuile
+          ref: main
+          path: tuile
+
+      - name: Point go.mod replace at checked-out Tuile
+        run: go mod edit -replace=github.com/newtosh/tuile=$GITHUB_WORKSPACE/tuile
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: browser-actions/setup-chrome@v1
+
+      - name: Build HyperMux
+        run: go build -o hypermux ./cmd/hypermux
+
+      - name: Trust permutations
+        env:
+          HYPERMUX_E2E_AGENTS: ${{ inputs.agents }}
+        run: |
+          go test -tags=integration ./test/integration/... \
+            -run 'TrustPermutations' \
+            -count=1 -timeout=15m -v
+
+      - name: Explain permutations (optional; may skip on quota/manual mode)
+        env:
+          HYPERMUX_E2E_AGENTS: ${{ inputs.agents }}
+        run: |
+          go test -tags=integration ./test/integration/... \
+            -run 'ExplainPermutations' \
+            -count=1 -timeout=45m -v

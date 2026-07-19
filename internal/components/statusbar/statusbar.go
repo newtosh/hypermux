@@ -81,7 +81,9 @@ func (m Model) View() string {
 			activeName = m.PaneNames[m.MaximizedPane]
 		}
 
-		center = fmt.Sprintf("Window %d: %s", m.MaximizedPane+1, activeName)
+		center = lipgloss.NewStyle().
+			Foreground(styles.ColorTextDim).
+			Render(fmt.Sprintf("Window %d: %s", m.MaximizedPane+1, activeName))
 	} else {
 		// Format working directory path - show basename or home-relative path
 		pathDisplay := m.WorkDir
@@ -125,10 +127,15 @@ func (m Model) View() string {
 				center = fmt.Sprintf("Session: %s", m.SessionID)
 			}
 		}
+		center = lipgloss.NewStyle().
+			Foreground(styles.ColorTextDim).
+			Render(center)
 	}
 
 	// Right side: Agent status
-	right := fmt.Sprintf("Agents: %d/%d", m.ActiveAgents, m.TotalAgents)
+	right := lipgloss.NewStyle().
+		Foreground(styles.ColorTextDim).
+		Render(fmt.Sprintf("Agents: %d/%d", m.ActiveAgents, m.TotalAgents))
 
 	// Calculate spacing
 	leftWidth := lipgloss.Width(left)

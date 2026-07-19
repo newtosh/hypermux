@@ -2,6 +2,20 @@ package styles
 
 import "github.com/charmbracelet/lipgloss"
 
+// LayoutMarginLeft is applied to the full TUI stack in app.View.
+const LayoutMarginLeft = 1
+
+// UsableWidth returns terminal columns available after the left margin.
+func UsableWidth(termWidth int) int {
+	if termWidth <= LayoutMarginLeft {
+		return 1
+	}
+	return termWidth - LayoutMarginLeft
+}
+
+// ChromeHorizontalFrame is border + horizontal padding on rounded chrome boxes.
+const ChromeHorizontalFrame = 4
+
 // Color palette
 var (
 	// Status colors
@@ -25,8 +39,11 @@ var (
 	ColorBorder     = lipgloss.Color("#444444")
 	ColorText       = lipgloss.Color("#FFFFFF")
 	ColorTextDim    = lipgloss.Color("#888888")
+	ColorHelp       = lipgloss.Color("#6272A4") // Subtle help hints (no chrome band)
 	ColorAccent     = lipgloss.Color("#BD93F9")
 	ColorStatusBar  = lipgloss.Color("#282A36")
+	ColorChrome     = ColorStatusBar // Unified header/prompt/footer band
+	ColorChromeEdge = lipgloss.Color("#44475A")
 
 	// Diff viewer colors
 	ColorDiffViewerFocused   = lipgloss.Color("#BD93F9") // Bright purple when focused
@@ -38,13 +55,33 @@ var (
 	// Base style
 	BaseStyle = lipgloss.NewStyle()
 
-	// Status bar
+	// Status bar — plain text, no background band
 	StatusBarStyle = lipgloss.NewStyle().
-			Background(ColorStatusBar).
 			Foreground(ColorText).
 			Padding(0, 1)
 
-	// Pane styles
+	ChromeBarStyle = StatusBarStyle
+
+	// Prompt bar — border signals focus/mode; interior stays transparent
+	inputChromeBase = lipgloss.NewStyle().
+			Foreground(ColorText).
+			Padding(0, 1)
+
+	InputStyle = inputChromeBase.Copy().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(ColorChromeEdge)
+
+	InputFocusedStyle = inputChromeBase.Copy().
+				Border(lipgloss.RoundedBorder()).
+				BorderForeground(ColorFocusedPrompt)
+
+	InputCommandStyle = inputChromeBase.Copy().
+				Border(lipgloss.RoundedBorder()).
+				BorderForeground(ColorCommand)
+
+	InputCommandUnfocusedStyle = inputChromeBase.Copy().
+					Border(lipgloss.RoundedBorder()).
+					BorderForeground(ColorCommandDim)
 	PaneStyle = lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
 			BorderForeground(ColorInactive). // Grey for inactive panes
@@ -58,27 +95,6 @@ var (
 	PaneHeaderStyle = lipgloss.NewStyle().
 			Bold(true).
 			Foreground(ColorAccent)
-
-	// Input styles
-	InputStyle = lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(ColorBorder).
-			Padding(0, 1)
-
-	InputFocusedStyle = lipgloss.NewStyle().
-				Border(lipgloss.RoundedBorder()).
-				BorderForeground(ColorFocusedPrompt). // Orange for prompt focus
-				Padding(0, 1)
-
-	InputCommandStyle = lipgloss.NewStyle().
-				Border(lipgloss.RoundedBorder()).
-				BorderForeground(ColorCommand).
-				Padding(0, 1)
-
-	InputCommandUnfocusedStyle = lipgloss.NewStyle().
-					Border(lipgloss.RoundedBorder()).
-					BorderForeground(ColorCommandDim).
-					Padding(0, 1)
 
 	// Status indicator styles (using Nerd Font icons)
 	StatusIdle = lipgloss.NewStyle().
@@ -101,7 +117,7 @@ var (
 			Foreground(ColorError).
 			SetString("\uf00d") // nf-fa-times
 
-	// Help text
+	// Help text — plain subtle hints, no background band
 	HelpStyle = lipgloss.NewStyle().
-			Foreground(ColorTextDim)
+			Foreground(ColorHelp)
 )

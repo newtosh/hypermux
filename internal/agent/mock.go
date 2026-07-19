@@ -162,3 +162,6 @@ func (a *MockAgent) Resize(cols, rows int) error {
 	// In a real implementation this would notify the PTY
 	return nil
 }
+
+func (a *MockAgent) SetAutoTrustEphemeral(bool) {}
+func (a *MockAgent) AcceptTrustPrompt()         {}

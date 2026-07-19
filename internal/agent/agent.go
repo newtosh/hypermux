@@ -258,6 +258,19 @@ type ClaudeAgent struct {
 	ptyCols        int
 	ptyRows        int
 	resizeMu       sync.Mutex
+	trust          trustEphemeralMixin
+}
+
+func (a *ClaudeAgent) prepareWorkspaceTrust(workDir string) error {
+	if !a.trust.autoTrustEnabled() {
+		return nil
+	}
+	grant, err := grantClaudeWorkspaceTrust(workDir)
+	if err != nil {
+		return err
+	}
+	a.trust.setTrustGrant(grant)
+	return nil
 }
 
 // NewClaudeAgent creates a new Claude agent
@@ -289,6 +302,7 @@ func (a *ClaudeAgent) Start(workDir string, program *tea.Program, cols, rows int
 
 	a.workDir = workDir
 	a.program = program
+	a.trust.reset()
 
 	// Use provided dimensions, with sensible defaults
 	if cols <= 0 {
@@ -301,6 +315,10 @@ func (a *ClaudeAgent) Start(workDir string, program *tea.Program, cols, rows int
 	// Create virtual terminal emulator with exact pane dimensions.
 	// Inflating to 200 rows misaligns nested TUIs and breaks universal prompt delivery.
 	a.vterm = vterm.New(cols, rows)
+
+	if err := a.prepareWorkspaceTrust(workDir); err != nil {
+		logDebug("[Start] Claude workspace trust prep failed: %v", err)
+	}
 
 	// Create command
 	a.cmd = exec.Command("claude")
@@ -434,6 +452,9 @@ func (a *ClaudeAgent) readOutput() {
 
 		cleanForReadiness := stripBasicANSI(string(rawOutput))
 		a.outputBuffer += cleanForReadiness
+		a.trust.maybeScheduleAccept(a.pty, func() bool { return a.running }, func() string {
+			return a.screenContent()
+		})
 
 		now := time.Now()
 		if now.Sub(a.lastUpdateTime) < minUpdateInterval {
@@ -735,6 +756,8 @@ func (a *ClaudeAgent) Stop() error {
 
 	a.running = false
 
+	a.trust.stopTrustGrant()
+
 	if a.pty != nil {
 		a.pty.Close()
 	}
@@ -777,6 +800,21 @@ type CopilotAgent struct {
 	ptyCols        int
 	ptyRows        int
 	resizeMu       sync.Mutex
+	copilotHome    string
+	trust          trustEphemeralMixin
+}
+
+func (a *CopilotAgent) prepareWorkspaceTrust(workDir string) error {
+	if !a.trust.autoTrustEnabled() {
+		return nil
+	}
+	home, grant, err := grantCopilotWorkspaceTrust(workDir)
+	if err != nil {
+		return err
+	}
+	a.copilotHome = home
+	a.trust.setTrustGrant(grant)
+	return nil
 }
 
 // NewCopilotAgent creates a new GitHub Copilot CLI agent
@@ -808,6 +846,7 @@ func (a *CopilotAgent) Start(workDir string, program *tea.Program, cols, rows in
 
 	a.workDir = workDir
 	a.program = program
+	a.trust.reset()
 
 	// Use provided dimensions, with sensible defaults
 	if cols <= 0 {
@@ -820,6 +859,10 @@ func (a *CopilotAgent) Start(workDir string, program *tea.Program, cols, rows in
 	// Create virtual terminal emulator with exact pane dimensions.
 	// Inflating to 200 rows misaligns nested TUIs and breaks universal prompt delivery.
 	a.vterm = vterm.New(cols, rows)
+
+	if err := a.prepareWorkspaceTrust(workDir); err != nil {
+		logDebug("[CopilotAgent Start] Copilot workspace trust prep failed: %v", err)
+	}
 
 	// Create command
 	a.cmd = exec.Command("copilot")
@@ -837,6 +880,9 @@ func (a *CopilotAgent) Start(workDir string, program *tea.Program, cols, rows in
 	}
 	if !hasTerm {
 		env = append(env, "TERM=xterm-256color")
+	}
+	if a.copilotHome != "" {
+		env = append(env, "COPILOT_HOME="+a.copilotHome)
 	}
 	a.cmd.Env = env
 
@@ -966,6 +1012,9 @@ func (a *CopilotAgent) readOutput() {
 
 		cleanForReadiness := stripBasicANSI(string(rawOutput))
 		a.outputBuffer += cleanForReadiness
+		a.trust.maybeScheduleAccept(a.pty, func() bool { return a.running }, func() string {
+			return a.screenContent()
+		})
 
 		now := time.Now()
 		if now.Sub(a.lastUpdateTime) < minUpdateInterval {
@@ -1083,9 +1132,12 @@ func (a *CopilotAgent) SendRawInput(input []byte) error {
 
 // isReady checks if the agent is ready based on cumulative output
 func (a *CopilotAgent) isReady() bool {
-	// Look for Copilot CLI ready indicators in cumulative output
 	output := a.outputBuffer
+	if TrustPromptVisible(output) {
+		return false
+	}
 
+	// Look for Copilot CLI ready indicators in cumulative output
 	// Check for common ready patterns in Copilot CLI
 	// Copilot CLI typically shows a prompt or welcome message when ready
 	hasWelcome := strings.Contains(output, "Copilot") || strings.Contains(output, "copilot")
@@ -1103,6 +1155,8 @@ func (a *CopilotAgent) Stop() error {
 	}
 
 	a.running = false
+
+	a.trust.stopTrustGrant()
 
 	if a.pty != nil {
 		a.pty.Close()
@@ -1146,6 +1200,7 @@ type CodexAgent struct {
 	ptyCols        int
 	ptyRows        int
 	resizeMu       sync.Mutex
+	trust          trustEphemeralMixin
 }
 
 // NewCodexAgent creates a new OpenAI Codex CLI agent
@@ -1177,6 +1232,7 @@ func (a *CodexAgent) Start(workDir string, program *tea.Program, cols, rows int)
 
 	a.workDir = workDir
 	a.program = program
+	a.trust.reset()
 
 	// Use provided dimensions, with sensible defaults
 	if cols <= 0 {
@@ -1367,39 +1423,42 @@ func (a *CodexAgent) readOutput() {
 		// Write raw output to virtual terminal (preserves ANSI sequences)
 		rawOutput := buf[:n]
 
-			// Log raw output for debugging
-			logLen := n
-			if logLen > 200 {
-				logLen = 200
+		// Log raw output for debugging
+		logLen := n
+		if logLen > 200 {
+			logLen = 200
+		}
+		logDebug("[CodexAgent] Raw output (%d bytes): %q", n, string(rawOutput[:logLen]))
+
+		// Check for cursor position query and respond
+		// When codex sends ESC[6n to query cursor position, respond with ESC[1;1R (row 1, col 1)
+		if bytes.Contains(rawOutput, []byte("\x1b[6n")) {
+			logDebug("[CodexAgent] Detected cursor position query, sending response")
+			// Respond with cursor at row 1, column 1
+			_, err := a.pty.Write([]byte("\x1b[1;1R"))
+			if err != nil {
+				logDebug("[CodexAgent] Error writing cursor position response: %v", err)
 			}
-			logDebug("[CodexAgent] Raw output (%d bytes): %q", n, string(rawOutput[:logLen]))
+		}
 
-			// Check for cursor position query and respond
-			// When codex sends ESC[6n to query cursor position, respond with ESC[1;1R (row 1, col 1)
-			if bytes.Contains(rawOutput, []byte("\x1b[6n")) {
-				logDebug("[CodexAgent] Detected cursor position query, sending response")
-				// Respond with cursor at row 1, column 1
-				_, err := a.pty.Write([]byte("\x1b[1;1R"))
-				if err != nil {
-					logDebug("[CodexAgent] Error writing cursor position response: %v", err)
-				}
-			}
+		a.feedVTerm(rawOutput)
 
-			a.feedVTerm(rawOutput)
+		cleanForReadiness := stripBasicANSI(string(rawOutput))
+		a.outputBuffer += cleanForReadiness
+		a.trust.maybeScheduleAccept(a.pty, func() bool { return a.running }, func() string {
+			return a.screenContent()
+		})
 
-			cleanForReadiness := stripBasicANSI(string(rawOutput))
-			a.outputBuffer += cleanForReadiness
+		now := time.Now()
+		if now.Sub(a.lastUpdateTime) < minUpdateInterval {
+			continue
+		}
 
-			now := time.Now()
-			if now.Sub(a.lastUpdateTime) < minUpdateInterval {
-				continue
-			}
+		currentContent := a.screenContent()
 
-			currentContent := a.screenContent()
-
-			if currentContent != a.lastContent {
-				a.lastContent = currentContent
-				a.lastUpdateTime = now
+		if currentContent != a.lastContent {
+			a.lastContent = currentContent
+			a.lastUpdateTime = now
 
 			logDebug("[CodexAgent readOutput] Screen refresh (%d chars)", len(currentContent))
 			a.program.Send(messages.AgentScreenRefreshMsg{
@@ -1489,9 +1548,12 @@ func (a *CodexAgent) SendRawInput(input []byte) error {
 
 // isReady checks if the agent is ready based on cumulative output
 func (a *CodexAgent) isReady() bool {
-	// Look for Codex CLI ready indicators in cumulative output
 	output := a.outputBuffer
+	if TrustPromptVisible(output) {
+		return false
+	}
 
+	// Look for Codex CLI ready indicators in cumulative output
 	// Check for common ready patterns in Codex CLI
 	// Codex CLI shows prompts and welcome messages when ready
 	hasCodex := strings.Contains(output, "Codex") || strings.Contains(output, "codex")
@@ -1509,6 +1571,8 @@ func (a *CodexAgent) Stop() error {
 	}
 
 	a.running = false
+
+	a.trust.stopTrustGrant()
 
 	if a.pty != nil {
 		a.pty.Close()
@@ -1537,23 +1601,35 @@ func (a *CodexAgent) Resize(cols, rows int) error {
 
 // CursorAgent manages a Cursor Agent CLI instance
 type CursorAgent struct {
-	name           string
-	binary         string
-	cmd            *exec.Cmd
-	pty            *os.File
-	workDir        string
-	program        *tea.Program
-	running        bool
-	vterm          *vterm.Emulator
-	vtermMu        sync.Mutex
-	lastContent    string
-	outputBuffer   string
-	readinessSent  bool
-	trustSent      bool
+	name            string
+	binary          string
+	cmd             *exec.Cmd
+	pty             *os.File
+	workDir         string
+	program         *tea.Program
+	running         bool
+	vterm           *vterm.Emulator
+	vtermMu         sync.Mutex
+	lastContent     string
+	outputBuffer    string
+	readinessSent   bool
 	lastPlainScreen string
-	ptyCols        int
-	ptyRows        int
-	resizeMu       sync.Mutex
+	ptyCols         int
+	ptyRows         int
+	resizeMu        sync.Mutex
+	trust           trustEphemeralMixin
+}
+
+func (a *CursorAgent) prepareWorkspaceTrust(workDir string) error {
+	if !a.trust.autoTrustEnabled() {
+		return nil
+	}
+	grant, err := grantCursorWorkspaceTrust(workDir)
+	if err != nil {
+		return err
+	}
+	a.trust.setTrustGrant(grant)
+	return nil
 }
 
 // NewCursorAgent creates a new Cursor Agent CLI agent
@@ -1594,9 +1670,9 @@ func (a *CursorAgent) Start(workDir string, program *tea.Program, cols, rows int
 
 	a.workDir = workDir
 	a.program = program
+	a.trust.reset()
 	a.outputBuffer = ""
 	a.readinessSent = false
-	a.trustSent = false
 	a.lastPlainScreen = ""
 
 	if cols <= 0 {
@@ -1608,6 +1684,10 @@ func (a *CursorAgent) Start(workDir string, program *tea.Program, cols, rows int
 	// Use exact pane dimensions — Cursor Agent is a full-screen TUI that positions
 	// relative to terminal height; inflating to 200 rows pushes UI off-screen.
 	a.vterm = vterm.New(cols, rows)
+
+	if err := a.prepareWorkspaceTrust(workDir); err != nil {
+		logDebug("[CursorAgent Start] Cursor workspace trust prep failed: %v", err)
+	}
 
 	a.cmd = exec.Command(a.binary)
 	a.cmd.Dir = workDir
@@ -1678,7 +1758,7 @@ func (a *CursorAgent) feedVTerm(chunk []byte) {
 	defer a.vtermMu.Unlock()
 
 	extraClear := func(c []byte) bool {
-		return a.trustSent && bytes.Contains(c, []byte("Composer")) &&
+		return a.trust.wasHandled() && bytes.Contains(c, []byte("Composer")) &&
 			!bytes.Contains(c, []byte("Workspace Trust"))
 	}
 	feedVTermLocked(a.vterm, chunk, extraClear)
@@ -1768,19 +1848,9 @@ func (a *CursorAgent) readOutput() {
 			if len(a.outputBuffer) > 128*1024 {
 				a.outputBuffer = a.outputBuffer[len(a.outputBuffer)-64*1024:]
 			}
-
-			// Ephemeral workspaces always trigger trust prompt — auto-accept since
-			// the temp dir is created by HyperMux for isolated agent work.
-			if !a.trustSent && strings.Contains(a.outputBuffer, "Workspace Trust Required") {
-				a.trustSent = true
-				go func() {
-					time.Sleep(400 * time.Millisecond)
-					if a.running && a.pty != nil {
-						logDebug("[CursorAgent] Auto-accepting workspace trust")
-						_, _ = a.pty.Write([]byte("a\r"))
-					}
-				}()
-			}
+			a.trust.maybeScheduleAccept(a.pty, func() bool { return a.running }, func() string {
+				return a.screenContent()
+			})
 
 			if !a.readinessSent && a.isReady() {
 				logDebug("[CursorAgent] Detected ready state, waiting briefly before signaling")
@@ -1884,6 +1954,8 @@ func (a *CursorAgent) Stop() error {
 
 	a.running = false
 
+	a.trust.stopTrustGrant()
+
 	if a.pty != nil {
 		a.pty.Close()
 	}
@@ -1911,4 +1983,35 @@ func (a *CursorAgent) Resize(cols, rows int) error {
 
 	logDebug("[CursorAgent Resize] Successfully resized PTY and VT to %dx%d (cols x rows)", cols, rows)
 	return nil
+}
+
+func (a *ClaudeAgent) SetAutoTrustEphemeral(enabled bool) { a.trust.setAutoTrust(enabled) }
+func (a *ClaudeAgent) AcceptTrustPrompt() {
+	_ = a.prepareWorkspaceTrust(a.workDir)
+	a.trust.forceAccept(a.pty, func() bool { return a.running }, func() string {
+		return a.screenContent()
+	})
+}
+
+func (a *CopilotAgent) SetAutoTrustEphemeral(enabled bool) { a.trust.setAutoTrust(enabled) }
+func (a *CopilotAgent) AcceptTrustPrompt() {
+	_ = a.prepareWorkspaceTrust(a.workDir)
+	a.trust.forceAccept(a.pty, func() bool { return a.running }, func() string {
+		return a.screenContent()
+	})
+}
+
+func (a *CodexAgent) SetAutoTrustEphemeral(enabled bool) { a.trust.setAutoTrust(enabled) }
+func (a *CodexAgent) AcceptTrustPrompt() {
+	a.trust.forceAccept(a.pty, func() bool { return a.running }, func() string {
+		return a.screenContent()
+	})
+}
+
+func (a *CursorAgent) SetAutoTrustEphemeral(enabled bool) { a.trust.setAutoTrust(enabled) }
+func (a *CursorAgent) AcceptTrustPrompt() {
+	_ = a.prepareWorkspaceTrust(a.workDir)
+	a.trust.forceAccept(a.pty, func() bool { return a.running }, func() string {
+		return a.screenContent()
+	})
 }

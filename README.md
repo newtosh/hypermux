@@ -1,135 +1,81 @@
 # HyperMux
 
-A terminal multiplexer for AI coding agents.
+A terminal multiplexer for AI coding agents. **Early alpha** — see [ALPHA.md](ALPHA.md) for the supported happy path and known limits.
 
 ## Requirements
 
-**Font:** HyperMux requires a [Nerd Font](https://www.nerdfonts.com/) patched font with ligature support for proper UI rendering.
+- **Linux** (primary target; macOS untested)
+- **Go 1.26+**
+- **[Nerd Font](https://www.nerdfonts.com/)** terminal — see [FONTS.md](FONTS.md)
+- At least one agent CLI on `PATH`: `claude`, `copilot`, `cursor-agent`/`agent`, or `codex`
 
-Recommended fonts:
-- [JetBrains Mono Nerd Font](https://www.nerdfonts.com/font-downloads)
-- [Fira Code Nerd Font](https://www.nerdfonts.com/font-downloads)
-- [Cascadia Code Nerd Font](https://www.nerdfonts.com/font-downloads)
+## What works in alpha
 
-See [FONTS.md](FONTS.md) for detailed installation instructions and troubleshooting.
+- Multi-pane horizontal layout
+- `:start` with multiple agents (e.g. `:start copilot claude`)
+- `:trust` — accept folder-trust prompts across panes (auto for ephemeral workspaces; `HYPERMUX_AUTO_TRUST=0` to disable)
+- `:tab` — send Tab to focused agent (cycles manual/auto/plan in agent CLIs)
+- Ephemeral workspaces per agent
+- Global prompt → linked panes
+- `:diff` interactive diff viewer
+- `:help` modal
 
-## Features
+## Not in alpha
 
-- **Multi-Pane Interface** - Work with multiple AI agents simultaneously
-- **AI Agent Support** - Claude Code, GitHub Copilot CLI, OpenAI Codex, Cursor Agent CLI
-- **Ephemeral Workspaces** - Isolated temp directories for safe experimentation
-- **Interactive Diff Viewer** - Review and selectively apply/drop changes
-- **Scroll Mode** - Navigate agent output history with vim-style keys
-- **Pane Linking** - Control which panes receive global prompts
-- **Maximize Mode** - Focus on a single pane with background context
-- **Session Management** - Track multiple agent sessions
-- **Nerd Font Icons** - Visual status indicators and UI elements
+- Session persistence across restarts
+- Pane close/destroy (`:stop` stops agent but keeps the pane slot)
+- `go install …@latest` (module not published under install path yet)
 
-## Installation
-
-```bash
-go install github.com/jonn/hypermux/cmd/hypermux@latest
-```
-
-## Usage
-
-Start HyperMux in the current directory:
+## Quick start
 
 ```bash
-hypermux
+git clone https://github.com/newtosh/hypermux.git
+cd hypermux
+go mod download
+make build
+./hypermux
 ```
 
-Start HyperMux in a specific project directory:
+With a project directory:
 
 ```bash
-# Using flag
-hypermux -d /path/to/project
-hypermux --dir /path/to/project
-
-# Using positional argument
-hypermux /path/to/project
+./hypermux -d /path/to/project
 ```
+
+### Happy path (summary)
+
+1. Launch `./hypermux`
+2. Command mode (`:`): `start copilot claude` → Enter
+3. If trust dialogs appear: `:trust` → Enter
+4. Type a prompt at the bottom (linked panes receive it)
+5. After agents change files: `:diff` → review → `q` to close
+
+Full steps: [ALPHA.md](ALPHA.md).
 
 ### Commands
 
-- `:start` - Start the agent
-- `:diff` - Review changes
-- `:apply` - Apply all changes
-- `:help` - Show help
+| Command | Description |
+|---------|-------------|
+| `:start [agents…]` | Start agent(s) in new pane(s) |
+| `:trust` | Send Enter to all agent PTYs (trust prompts) |
+| `:tab [n\|all]` | Send Tab to agent (mode cycle: manual/auto/plan) |
+| `:diff` | Open diff viewer for workspace changes |
+| `:help` | Help modal |
 
 ## Development
 
-### Quick Start
-
 ```bash
-# Clone the repository
-git clone https://github.com/jonn/hypermux.git
-cd hypermux
-
-# Install dependencies
-go mod download
-
-# Build
-make build
-
-# Run with debug logging
-make dev
+make build       # build ./hypermux
+make check       # fmt + lint + test
+make dev         # DEBUG=1 ./hypermux
 ```
 
-### Development Commands
+Integration and browser regression tests (Tuile testkit): [docs/testing.md](docs/testing.md).
 
-```bash
-make help        # Show all available commands
-make build       # Build the binary
-make test        # Run tests
-make lint        # Run linters
-make fmt         # Format code
-make check       # Run fmt, lint, and test
-make pre-commit  # Run all pre-commit checks
-make clean       # Remove build artifacts
-```
+See [CONTRIBUTING.md](CONTRIBUTING.md) for architecture and code quality setup.
 
-### Code Quality
-
-HyperMux uses automated code quality tools:
-
-- **golangci-lint** - Comprehensive linting (20+ linters)
-- **gofmt/goimports** - Code formatting and import organization
-- **go vet** - Static analysis
-- **pre-commit hooks** - Automated checks before commit
-
-Install pre-commit hooks:
-
-```bash
-# Option 1: Using pre-commit framework (recommended)
-pip install pre-commit
-pre-commit install
-
-# Option 2: Basic git hook (already in place)
-# The .git/hooks/pre-commit file runs automatically
-```
-
-### Architecture
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for detailed architecture documentation.
-
-**Key directories:**
-- `cmd/hypermux/` - Entry point
-- `internal/app/` - Core application model
-- `internal/agent/` - Agent implementations
-- `internal/components/` - UI components
-- `internal/workspace/` - Workspace management
-- `pkg/` - Reusable packages
-
-## Contributing
-
-We welcome contributions! Please see [CONTRIBUTING.md](CONTRIBUTING.md) for:
-- Development setup
-- Architecture overview
-- Code quality standards
-- How to add features
-- Testing guidelines
+Maintainers: verification harness [Tuile](https://github.com/newtosh/tuile) (sibling repo, dev-only) — see ALPHA.md § Tuile verification.
 
 ## License
 
-MIT
+MIT — see [LICENSE](LICENSE).

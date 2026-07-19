@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -38,6 +39,9 @@ type Config struct {
 	SyncMode      string `json:"syncMode"`      // "manual" or "automatic" (default: "manual")
 	SyncNotify    bool   `json:"syncNotify"`    // Auto-notify agents (default: false for manual, true for auto)
 	WorkspaceMode string `json:"workspaceMode"` // "ephemeral" or "persistent" (default: "ephemeral")
+	// AutoTrustEphemeral accepts folder-trust prompts in ephemeral workspaces (default: true).
+	// Set false or HYPERMUX_AUTO_TRUST=0 to disable.
+	AutoTrustEphemeral *bool `json:"autoTrustEphemeral,omitempty"`
 }
 
 // getConfigFilePath returns the path to the config file
@@ -173,11 +177,11 @@ type Model struct {
 	navMode         bool         // Whether in nav mode for pane switching
 	showHelp        bool
 	pendingPrompts  map[int]string // Per-pane prompts waiting for agent readiness
-	testMode        bool    // Whether we're in test mode
-	devMode         bool    // Whether we're in dev mode (with mock workspace)
-	confirmingQuit  bool    // Whether we're waiting for quit confirmation
-	quitConfirmTime int64   // Timestamp when quit confirmation started
-	config          *Config // User configuration
+	testMode        bool           // Whether we're in test mode
+	devMode         bool           // Whether we're in dev mode (with mock workspace)
+	confirmingQuit  bool           // Whether we're waiting for quit confirmation
+	quitConfirmTime int64          // Timestamp when quit confirmation started
+	config          *Config        // User configuration
 	resizeMu        sync.Mutex
 }
 
@@ -733,9 +737,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			// Not in chord mode and not in pane focus - fall through to let input component handle it
 
+		case "shift+tab":
+			// Send Tab to focused agent without changing HyperMux focus (cycles manual/auto/plan in agent CLIs)
+			if m.focusedPane < len(m.agents) && m.agents[m.focusedPane] != nil {
+				logDebug("[Update] Sending Tab to agent (Shift+Tab)")
+				_ = m.agents[m.focusedPane].SendRawInput([]byte("\t"))
+			}
+			return m, nil
+
 		case "tab":
 			// When input focused: switch to pane
-			// When pane focused: send Tab to agent
+			// When pane focused: send Tab to agent (mode cycle / autocomplete)
 			if m.focusMode == FocusInput {
 				m.focusMode = FocusPane
 				m.input.Blur()
@@ -1041,9 +1053,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case messages.CommandMsg:
 		logDebug("[Update] CommandMsg received: %q", msg.Command)
-		// Handle command
 		m.handleCommand(msg.Command)
-		// Set appropriate mode after command - if diff viewer is active, use command-only mode
+		if m.shouldRefocusGlobalPromptAfter(msg.Command) {
+			return m, m.focusGlobalPromptInput()
+		}
 		if m.showDiffViewer {
 			m.input.SetMode(input.ModeCommandOnly)
 		} else {
@@ -1287,58 +1300,56 @@ func (m *Model) View() string {
 		return "Loading..."
 	}
 
-	// Status bar at top
-	statusBar := m.statusBar.View()
-
-	// Panes in middle - show diff viewer if active, otherwise show agent panes
+	// Panes in middle
 	var panesView string
 	if m.showDiffViewer {
-		// Render diff viewer in place of agent pane with matching border
 		panesView = m.renderDiffViewerPane()
 	} else if len(m.panes) > 0 {
-		// Render all panes side by side in horizontal split
 		panesView = m.renderMultiPaneView()
 	} else {
-		// No panes yet - show welcome screen
 		panesView = m.renderWelcomeScreen()
 	}
 
-	// Input at bottom
+	rowWidth := lipgloss.Width(panesView)
+	if rowWidth < 1 {
+		rowWidth = styles.UsableWidth(m.width)
+	}
+	m.statusBar.SetWidth(rowWidth - 2)
+	m.input.SetWidth(rowWidth)
+	m.syncInputLinkStates()
+
+	statusBar := m.statusBar.View()
 	inputView := m.input.View()
 
 	// Help text with focus indicator (context-dependent)
 	var help string
 	if m.confirmingQuit {
-		// Show quit confirmation message
-		quitStyle := lipgloss.NewStyle().
+		help = lipgloss.NewStyle().
 			Foreground(lipgloss.Color("#FF5555")).
-			Bold(true)
-		help = quitStyle.Render("[!] Press Ctrl+C again to quit, or Esc to cancel (10s timeout)")
+			Bold(true).
+			Render("[!] Press Ctrl+C again to quit, or Esc to cancel (10s timeout)")
 	} else if m.chordMode {
-		// Show chord mode indicator
-		chordStyle := lipgloss.NewStyle().
+		help = lipgloss.NewStyle().
 			Foreground(styles.ColorFocusedPrompt).
-			Bold(true)
-		help = chordStyle.Render("[Chord] Press: 1-9=focus pane | m=maximize | l=toggle link pane | L=toggle link all | S=scroll mode | n=nav mode")
+			Bold(true).
+			Render("[Chord] Press: 1-9=focus pane | m=maximize | l=toggle link pane | L=toggle link all | S=scroll mode | n=nav mode")
 	} else if m.navMode {
-		// Show nav mode help
-		navStyle := lipgloss.NewStyle().
+		help = lipgloss.NewStyle().
 			Foreground(lipgloss.Color("#4CAF50")).
-			Bold(true)
-		help = navStyle.Render("[Nav] h/l=switch panes | Esc=exit")
+			Bold(true).
+			Render("[Nav] h/l=switch panes | Esc=exit")
 	} else if m.scrollMode {
-		// Show scroll mode help
-		scrollStyle := lipgloss.NewStyle().
+		help = lipgloss.NewStyle().
 			Foreground(lipgloss.Color("#FFEB3B")).
-			Bold(true)
-		help = scrollStyle.Render("g=top | G=bottom | j/k=line | h/l=page | Ctrl+B,S=exit")
+			Bold(true).
+			Render("g=top | G=bottom | j/k=line | h/l=page | Ctrl+B,S=exit")
 	} else if m.focusMode == FocusInput {
-		help = styles.HelpStyle.Render("?: help | Tab: focus pane | Ctrl+B: chord mode | Ctrl+Left/Right: switch | Ctrl+C: quit")
+		help = styles.HelpStyle.Render("?: help | Shift+Tab: agent mode | Tab: focus pane | Ctrl+B: chord | Ctrl+Left/Right: switch | Ctrl+C: quit")
 	} else {
-		help = styles.HelpStyle.Render("Tab/Esc: input | ↑↓: agent / scrollback | Wheel: scroll | Ctrl+B: chord | Ctrl+Left/Right: switch | Ctrl+C: interrupt")
+		help = styles.HelpStyle.Render("Tab: agent mode | Esc: input | ↑↓: scrollback | Wheel: scroll | Ctrl+B: chord | Ctrl+Left/Right: switch | Ctrl+C: interrupt")
 	}
 
-	// Combine vertically
+	// Combine vertically (help is plain text — no chrome band)
 	mainView := lipgloss.JoinVertical(lipgloss.Left,
 		statusBar,
 		panesView,
@@ -1348,7 +1359,7 @@ func (m *Model) View() string {
 
 	// Add left margin to the entire UI for better spacing
 	mainViewWithMargin := lipgloss.NewStyle().
-		MarginLeft(1).
+		MarginLeft(styles.LayoutMarginLeft).
 		Render(mainView)
 
 	// Overlay help if shown
@@ -1376,7 +1387,7 @@ func (m *Model) renderMultiPaneView() string {
 	}
 
 	// Calculate width per pane (accounting for left margin already applied)
-	totalWidth := m.width - 1 // Subtract left margin (same as input)
+	totalWidth := styles.UsableWidth(m.width)
 
 	// Determine which panes to render based on view mode
 	var panesToRender []int
@@ -1485,6 +1496,21 @@ func (m *Model) renderMultiPaneView() string {
 		renderedPanes = append(renderedPanes, view)
 	}
 
+	// Equalize heights so side-by-side join stays top-aligned in browser viewers.
+	if len(renderedPanes) > 1 {
+		maxLines := 0
+		for _, view := range renderedPanes {
+			if n := strings.Count(view, "\n") + 1; n > maxLines {
+				maxLines = n
+			}
+		}
+		for i, view := range renderedPanes {
+			if pad := maxLines - (strings.Count(view, "\n") + 1); pad > 0 {
+				renderedPanes[i] = view + strings.Repeat("\n", pad)
+			}
+		}
+	}
+
 	// Join panes horizontally
 	return lipgloss.JoinHorizontal(lipgloss.Top, renderedPanes...)
 }
@@ -1500,7 +1526,7 @@ func (m *Model) renderWelcomeScreen() string {
 		availableHeight = 10
 	}
 
-	width := m.width - 2
+	width := styles.UsableWidth(m.width)
 
 	// Welcome message
 	welcomeStyle := lipgloss.NewStyle().
@@ -1536,13 +1562,6 @@ func (m *Model) renderWelcomeScreen() string {
 
 	content := strings.Join(lines, "\n")
 
-	// Create bordered box with proper sizing (matching pane rendering)
-	// Use Width - 2 for border, and render content inside
-	contentWidth := width
-	if contentWidth < 0 {
-		contentWidth = 0
-	}
-
 	// Center content vertically
 	contentLines := strings.Split(content, "\n")
 	padding := (availableHeight - len(contentLines)) / 2
@@ -1557,9 +1576,9 @@ func (m *Model) renderWelcomeScreen() string {
 	box := lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(styles.ColorTextDim).
-		Width(width-2).            // -2 for border characters
-		Height(availableHeight-2). // -2 for border
-		Padding(0, 1).             // Horizontal padding only
+		Width(width-2).
+		Height(availableHeight-2).
+		Padding(0, 1).
 		Render(paddedContent)
 
 	return box
@@ -1603,7 +1622,7 @@ func (m *Model) handleCommand(command string) {
 		}
 
 		// Determine which agents to start (default to current selected agent if none specified)
-		agentTypesToStart := []string{}
+		var agentTypesToStart []string
 		if len(parts) > 1 {
 			// Agent types specified in command
 			agentTypesToStart = parts[1:]
@@ -1650,7 +1669,7 @@ func (m *Model) handleCommand(command string) {
 					agentToStart = agent.NewClaudeAgent()
 					agentName = "Claude Code"
 				} else {
-					m.panes[m.focusedPane].AppendOutput(fmt.Sprintf("\n[Claude Code not available, skipping]\n"))
+					m.panes[m.focusedPane].AppendOutput("\n[Claude Code not available, skipping]\n")
 					continue
 				}
 			case "copilot":
@@ -1658,7 +1677,7 @@ func (m *Model) handleCommand(command string) {
 					agentToStart = agent.NewCopilotAgent()
 					agentName = "GitHub Copilot CLI"
 				} else {
-					m.panes[m.focusedPane].AppendOutput(fmt.Sprintf("\n[GitHub Copilot CLI not available, skipping]\n"))
+					m.panes[m.focusedPane].AppendOutput("\n[GitHub Copilot CLI not available, skipping]\n")
 					continue
 				}
 			case "codex":
@@ -1666,7 +1685,7 @@ func (m *Model) handleCommand(command string) {
 					agentToStart = agent.NewCodexAgent()
 					agentName = "OpenAI Codex"
 				} else {
-					m.panes[m.focusedPane].AppendOutput(fmt.Sprintf("\n[OpenAI Codex not available, skipping]\n"))
+					m.panes[m.focusedPane].AppendOutput("\n[OpenAI Codex not available, skipping]\n")
 					continue
 				}
 			case "cursor", "cursor-agent", "ca":
@@ -1674,7 +1693,7 @@ func (m *Model) handleCommand(command string) {
 					agentToStart = agent.NewCursorAgent()
 					agentName = "Cursor Agent"
 				} else {
-					m.panes[m.focusedPane].AppendOutput(fmt.Sprintf("\n[Cursor Agent not available, skipping]\n"))
+					m.panes[m.focusedPane].AppendOutput("\n[Cursor Agent not available, skipping]\n")
 					continue
 				}
 			default:
@@ -1759,6 +1778,8 @@ func (m *Model) handleCommand(command string) {
 
 			// Calculate terminal dimensions for this pane
 			cols, rows := m.calculatePaneDimensions(targetPaneIndex)
+
+			m.configureEphemeralTrust(agentToStart, m.config.WorkspaceMode != "persistent")
 
 			err = agentToStart.Start(ws.WorkDir, m.program, cols, rows)
 			if err != nil {
@@ -1900,6 +1921,8 @@ func (m *Model) handleCommand(command string) {
 			// Calculate terminal dimensions for this pane
 			cols, rows := m.calculatePaneDimensions(m.focusedPane)
 
+			m.configureEphemeralTrust(a, m.config.WorkspaceMode != "persistent")
+
 			err = a.Start(ws.WorkDir, m.program, cols, rows)
 			if err != nil {
 				m.panes[m.focusedPane].AppendOutput(fmt.Sprintf("\n[Error: %v]\n", err))
@@ -1909,6 +1932,21 @@ func (m *Model) handleCommand(command string) {
 	case "trust", "accept", "accept-trust":
 		// Send Enter to each agent PTY to accept folder-trust prompts (headless/API automation)
 		m.trustAllAgents()
+
+	case "tab":
+		// Send Tab to agent PTY(s) — cycles manual/auto/plan in Copilot and similar agent TUIs
+		if len(parts) > 1 && strings.EqualFold(parts[1], "all") {
+			m.tabAllAgents()
+		} else if len(parts) > 1 {
+			idx, err := strconv.Atoi(parts[1])
+			if err != nil || idx < 0 || idx >= len(m.agents) || m.agents[idx] == nil {
+				m.outputToCurrentPane(fmt.Sprintf("\n[:tab] invalid pane index %q (use :tab, :tab all, or :tab <0-%d>]\n", parts[1], len(m.agents)-1))
+			} else {
+				m.tabAgentAt(idx)
+			}
+		} else {
+			m.tabFocusedAgent()
+		}
 
 	case "help":
 		// Show help for commands
@@ -1955,6 +1993,9 @@ HyperMux Commands (press : to enter command mode):
   agent <name>      - Switch agent (claude, copilot, codex, or cursor)
   default <name>    - Set default agent for next session
   help              - Show this help
+  trust             - Accept folder-trust prompts (all panes; headless/Tuile)
+                      Ephemeral workspaces auto-accept trust by default (HYPERMUX_AUTO_TRUST=0 to disable)
+  tab [n|all]       - Send Tab to agent (mode cycle); default=focused pane
 
 Workspace Commands:
   diff, d           - Open diff viewer to review changes
@@ -2386,20 +2427,20 @@ func (m *Model) renderHelpOverlay(base string) string {
 	// Create title bar with HyperMux branding (matching status bar)
 	// First apply the background to the full width
 	titleBarBg := lipgloss.NewStyle().
-		Background(styles.ColorStatusBar).
-		Width(m.width - 8).
+		Background(styles.ColorChrome).
+		Width(styles.UsableWidth(m.width) - 2).
 		Height(1)
 
 	// Build the styled text
 	hypermuxText := lipgloss.NewStyle().
 		Bold(true).
 		Foreground(styles.ColorAccent).
-		Background(styles.ColorStatusBar).
+		Background(styles.ColorChrome).
 		Render("HyperMux")
 
 	helpText := lipgloss.NewStyle().
-		Foreground(styles.ColorFocusedPrompt). // Use orange for help indicator
-		Background(styles.ColorStatusBar).
+		Foreground(styles.ColorFocusedPrompt).
+		Background(styles.ColorChrome).
 		Render(" - Help")
 
 	// Combine and render with background
@@ -2582,40 +2623,53 @@ func (m *Model) renderDiffViewerPane() string {
 
 	// Render with pane-style border
 	return borderStyle.
-		Width(paneWidth - 2). // -2 for border characters
+		Width(paneWidth - 2).
 		Height(innerHeight).
 		Render(mainContent)
 }
 
 // updateLayout recalculates component sizes based on window dimensions
 func (m *Model) updateLayout() {
-	// Status bar: 1 line
-	statusBarHeight := 1
-	// Input: dynamic height based on content (with border)
-	inputHeight := m.input.Height()
-	// Help: 1 line
-	helpHeight := 1
-	// Pane gets remaining space
-	paneHeight := m.height - statusBarHeight - inputHeight - helpHeight
+	chromeWidth := styles.UsableWidth(m.width)
 
+	statusBarHeight := 1
+	inputHeight := m.input.Height()
+	helpHeight := 1
+	paneHeight := m.height - statusBarHeight - inputHeight - helpHeight
 	if paneHeight < 5 {
 		paneHeight = 5
 	}
 
-	// Account for left margin (1 character) applied in View()
-	// StatusBar has padding(0,1) which adds 2 chars, so subtract 3 total
-	m.statusBar.SetWidth(m.width - 3)
-	m.input.SetWidth(m.width - 1)
+	// Align chrome bands: status/help have padding only; prompt has border + padding.
+	m.statusBar.SetWidth(chromeWidth - 2)
+	m.input.SetWidth(chromeWidth)
+	m.syncInputLinkStates()
 
-	// Pane width should account for the terminal width minus 2 for borders
-	paneWidth := m.width
+	paneWidth := chromeWidth
 	if paneWidth > 4 {
-		paneWidth = m.width - 2
+		paneWidth = chromeWidth - 2
 	}
 
 	for i := range m.panes {
 		m.panes[i].SetSize(paneWidth, paneHeight)
 	}
+}
+
+// syncInputLinkStates mirrors pane link state in the prompt bar indicator dots.
+func (m *Model) syncInputLinkStates() {
+	if len(m.panes) <= 1 {
+		m.input.SetLinkStatus(nil)
+		return
+	}
+	states := make([]bool, len(m.panes))
+	for i := range m.panes {
+		if manual, ok := m.manualLinkState[i]; ok {
+			states[i] = manual
+		} else {
+			states[i] = m.focusMode == FocusInput
+		}
+	}
+	m.input.SetLinkStatus(states)
 }
 
 // updateAgentCount updates the status bar with agent counts and pane info
@@ -2842,6 +2896,24 @@ func (m *Model) paneIndexAtMouse(x, y int) int {
 	return idx
 }
 
+// joinedPaneRowWidth returns the outer cell width of a horizontal pane row.
+// Each pane lipgloss box is splitWidth+2 (Width(split-2) + border/padding frame).
+func (m *Model) joinedPaneRowWidth(numPanes int) int {
+	chrome := styles.UsableWidth(m.width)
+	if numPanes <= 0 {
+		return chrome
+	}
+	widths := paneWidthsForSplit(chrome, numPanes)
+	total := 0
+	for _, w := range widths {
+		if w < 30 {
+			w = 30
+		}
+		total += w + 2
+	}
+	return total - (numPanes - 1)
+}
+
 // paneWidthsForSplit distributes totalWidth across numPanes as evenly as possible.
 func paneWidthsForSplit(totalWidth, numPanes int) []int {
 	if numPanes <= 0 {
@@ -2863,14 +2935,14 @@ func paneWidthsForSplit(totalWidth, numPanes int) []int {
 func (m *Model) calculatePaneDimensions(paneIndex int) (int, int) {
 	// Calculate dimensions for each pane based on screen size
 	statusBarHeight := 1
-	inputHeight := 3
+	inputHeight := m.input.Height()
 	helpHeight := 1
 	availableHeight := m.height - statusBarHeight - inputHeight - helpHeight
 	if availableHeight < 10 {
 		availableHeight = 10
 	}
 
-	totalWidth := m.width - 1 // Subtract left margin
+	totalWidth := styles.UsableWidth(m.width)
 
 	// Determine number of visible panes based on view mode
 	var numPanes int
@@ -2913,13 +2985,53 @@ func (m *Model) calculatePaneDimensions(paneIndex int) (int, int) {
 	return contentWidth, contentHeight
 }
 
-// trustAllAgents sends Enter to every running agent PTY, retrying while trust UIs load.
+// shouldRefocusGlobalPromptAfter reports whether a command should return keyboard focus
+// to the global HyperMux prompt bar (not an agent pane).
+func (m *Model) shouldRefocusGlobalPromptAfter(command string) bool {
+	if m.showDiffViewer && m.diffViewer.IsActive() {
+		return false
+	}
+	parts := strings.Fields(strings.TrimSpace(command))
+	if len(parts) == 0 {
+		return false
+	}
+	switch strings.ToLower(parts[0]) {
+	case "start", "init", "begin", "trust", "accept", "accept-trust", "tab":
+		return true
+	default:
+		return false
+	}
+}
+
+// focusGlobalPromptInput moves focus from agent panes back to the linked global prompt input.
+func (m *Model) focusGlobalPromptInput() tea.Cmd {
+	m.focusMode = FocusInput
+	if m.showDiffViewer {
+		m.input.SetMode(input.ModeCommandOnly)
+	} else {
+		m.input.SetMode(input.ModePrompt)
+	}
+	m.input.Reset()
+	for i := range m.panes {
+		m.panes[i].Blur()
+	}
+	logDebug("[HyperMux] Focus returned to global prompt input")
+	return m.input.Focus()
+}
+
+// trustAllAgents sends trust-accept input to every running agent PTY, retrying while trust UIs load.
 func (m *Model) trustAllAgents() {
 	go func() {
-		for pass := 0; pass < 5; pass++ {
-			time.Sleep(time.Duration(pass+1) * 1500 * time.Millisecond)
+		for pass := 0; pass < 3; pass++ {
+			if pass > 0 {
+				time.Sleep(time.Duration(pass) * 800 * time.Millisecond)
+			}
 			for i, a := range m.agents {
 				if a == nil {
+					continue
+				}
+				if acceptor, ok := a.(agent.TrustPromptAcceptor); ok {
+					acceptor.AcceptTrustPrompt()
 					continue
 				}
 				if err := a.SendRawInput([]byte("\r")); err != nil {
@@ -2928,6 +3040,52 @@ func (m *Model) trustAllAgents() {
 			}
 		}
 	}()
+}
+
+func (m *Model) autoTrustEphemeralEnabled() bool {
+	if v := os.Getenv("HYPERMUX_AUTO_TRUST"); v != "" {
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "0", "false", "no", "off":
+			return false
+		case "1", "true", "yes", "on":
+			return true
+		}
+	}
+	if m.config.AutoTrustEphemeral != nil {
+		return *m.config.AutoTrustEphemeral
+	}
+	return true
+}
+
+func (m *Model) configureEphemeralTrust(a agent.Agent, ephemeral bool) {
+	configurer, ok := a.(agent.EphemeralTrustConfigurer)
+	if !ok {
+		return
+	}
+	configurer.SetAutoTrustEphemeral(ephemeral && m.autoTrustEphemeralEnabled())
+}
+
+// tabFocusedAgent sends Tab to the focused pane's agent (mode cycle in Copilot etc.).
+func (m *Model) tabFocusedAgent() {
+	m.tabAgentAt(m.focusedPane)
+}
+
+// tabAllAgents sends Tab to every running agent PTY.
+func (m *Model) tabAllAgents() {
+	for i, a := range m.agents {
+		if a != nil {
+			m.tabAgentAt(i)
+		}
+	}
+}
+
+func (m *Model) tabAgentAt(idx int) {
+	if idx < 0 || idx >= len(m.agents) || m.agents[idx] == nil {
+		return
+	}
+	if err := m.agents[idx].SendRawInput([]byte("\t")); err != nil {
+		logDebug("[tabAgentAt] pane %d: %v", idx, err)
+	}
 }
 
 // resizeAllAgents notifies all running agents of terminal resize

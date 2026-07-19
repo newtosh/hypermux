@@ -1,37 +1,44 @@
 # Pre-commit hooks for HyperMux
 # Install: pip install pre-commit && pre-commit install
-# Run manually: pre-commit run --all-files
+# Run all: make pre-commit  (or: pre-commit run --all-files)
+#
+# Fast checks only — integration/browser tests stay in CI (see docs/testing.md).
 
 repos:
-  # Go formatting
+  # Go formatting (auto-fix)
   - repo: https://github.com/dnephin/pre-commit-golang
     rev: v0.5.1
     hooks:
       - id: go-fmt
-        name: Format Go code
-        description: Run gofmt to format Go code
-      - id: go-vet
-        name: Vet Go code
-        description: Run go vet for static analysis
-      - id: go-imports
-        name: Fix Go imports
-        description: Run goimports to organize imports
-      - id: go-mod-tidy
-        name: Tidy Go modules
-        description: Run go mod tidy to clean dependencies
 
-  # Comprehensive Go linting
+  # Import fix + fast unit tests (system Go toolchain)
+  - repo: local
+    hooks:
+      - id: go-imports
+        name: Fix Go imports (goimports)
+        entry: go run golang.org/x/tools/cmd/goimports@latest -w
+        language: golang
+        types: [go]
+      - id: go-unit-tests
+        name: Go unit tests (fast)
+        entry: go test ./... -count=1 -timeout=90s
+        language: system
+        pass_filenames: false
+        files: \.go$
+        stages: [pre-commit]
+
+  # Fast lint locally — full lint runs in CI (make check / golangci-lint --timeout=5m)
   - repo: https://github.com/golangci/golangci-lint
     rev: v1.64.8
     hooks:
       - id: golangci-lint
-        name: Lint Go code
-        description: Run golangci-lint for comprehensive linting
-        args: ['--timeout=5m']
+        name: Lint Go code (fast)
+        args: ['--fast', '--timeout=3m']
+        files: \.go$
 
-  # General file checks
+  # General file hygiene
   - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v4.5.0
+    rev: v4.6.0
     hooks:
       - id: trailing-whitespace
         name: Trim trailing whitespace
@@ -46,15 +53,17 @@ repos:
         name: Check for merge conflicts
       - id: mixed-line-ending
         name: Check line endings
+      - id: detect-private-key
+        name: Detect private keys
 
-  # Markdown linting
+  # Markdown (user-facing docs; skip dev journals and editor config)
   - repo: https://github.com/igorshubovych/markdownlint-cli
-    rev: v0.37.0
+    rev: v0.44.0
     hooks:
       - id: markdownlint
         name: Lint Markdown files
-        args: ['--fix']
+        args: ['--fix', '--config', '.markdownlint.json']
+        exclude: ^(\.claude/|\.cursor/|WORKLOG\.md)
 
-# Configuration for specific hooks
 default_language_version:
   python: python3

@@ -206,6 +206,10 @@ func joinScreenContent(scrollback, live string) string {
 		return live
 	}
 
+	// After trust is accepted the live frame moves on, but scrollback still holds the
+	// dialog text — strip it so panes and Tuile screen reads don't false-positive.
+	scrollback = scrubTrustScrollback(scrollback)
+
 	switch {
 	case scrollback == "":
 		return live
@@ -216,13 +220,35 @@ func joinScreenContent(scrollback, live string) string {
 	}
 }
 
-func isInteractivePrompt(content string) bool {
-	plain := strings.ToLower(content)
+func scrubTrustScrollback(scrollback string) string {
+	if scrollback == "" {
+		return scrollback
+	}
+	lines := strings.Split(scrollback, "\n")
+	kept := lines[:0]
+	for _, line := range lines {
+		if isTrustPromptLine(line) {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return strings.TrimRight(strings.Join(kept, "\n"), "\n")
+}
+
+func isTrustPromptLine(line string) bool {
+	plain := strings.ToLower(line)
 	return strings.Contains(plain, "trust this folder") ||
-		strings.Contains(plain, "workspace trust required") ||
+		strings.Contains(plain, "quick safety check") ||
 		strings.Contains(plain, "yes, i trust") ||
-		strings.Contains(plain, "enter to confirm") ||
-		strings.Contains(plain, "trust this workspace")
+		strings.Contains(plain, "workspace trust required") ||
+		strings.Contains(plain, "trust this workspace") ||
+		strings.Contains(plain, "[a] trust this workspace") ||
+		strings.Contains(plain, "do you trust the files") ||
+		strings.Contains(plain, "enter to confirm")
+}
+
+func isInteractivePrompt(content string) bool {
+	return isTrustPromptLine(content)
 }
 
 // SetAgentScreenContent replaces pane content for nested agent TUIs.
