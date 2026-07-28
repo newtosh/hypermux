@@ -81,3 +81,5 @@ Maintainers: verification harness [Tuile](https://github.com/newtosh/tuile) (sib
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+<!-- verifies branch protection + Copilot auto-review on the public repo -->
