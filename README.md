@@ -50,6 +50,18 @@ With a project directory:
 4. Type a prompt at the bottom (linked panes receive it)
 5. After agents change files: `:diff` → review → `q` to close
 
+![hypermux launch screen](docs/images/hypermux-launch.png)
+
+*Launch screen — command mode ready for `:start`.*
+
+![Dual-agent pane with trust cleared and a broadcast prompt](docs/images/hypermux-dual-agent.png)
+
+*Claude Code and GitHub Copilot CLI running side by side after `:trust`, with a broadcast prompt in flight.*
+
+![Diff viewer showing a workspace file change](docs/images/hypermux-diff-viewer.png)
+
+*`:diff` reviewing an agent-made change before it leaves the ephemeral workspace.*
+
 Full steps: [ALPHA.md](ALPHA.md).
 
 ### Commands
