@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jonn/hypermux/internal/agent"
+	"github.com/newtosh/hypermux/internal/agent"
 	"github.com/newtosh/tuile/testkit"
 )
 

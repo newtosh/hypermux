@@ -7,8 +7,8 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
-	"github.com/jonn/hypermux/internal/styles"
-	"github.com/jonn/hypermux/internal/version"
+	"github.com/newtosh/hypermux/internal/styles"
+	"github.com/newtosh/hypermux/internal/version"
 )
 
 // Model represents the status bar state
@@ -23,6 +23,7 @@ type Model struct {
 	PaneLinked    []bool
 	ViewMode      string // "normal" or "maximized"
 	MaximizedPane int
+	AttentionNote string // Background pane attention hint for status bar
 }
 
 // New creates a new status bar model
@@ -59,6 +60,11 @@ func (m *Model) SetPaneInfo(focusedPane int, paneNames []string, paneLinked []bo
 	m.MaximizedPane = maximizedPane
 }
 
+// SetAttentionNote sets a short background-pane attention hint (empty clears).
+func (m *Model) SetAttentionNote(note string) {
+	m.AttentionNote = note
+}
+
 // SetWorkDir updates the working directory path
 func (m *Model) SetWorkDir(workDir string) {
 	m.WorkDir = workDir
@@ -70,7 +76,7 @@ func (m Model) View() string {
 	left := lipgloss.NewStyle().
 		Bold(true).
 		Foreground(styles.ColorAccent).
-		Render(fmt.Sprintf("HyperMux %s", version.Version))
+		Render(fmt.Sprintf("hypermux %s", version.Version))
 
 	// Center: Session info or maximized window info
 	var center string
@@ -132,10 +138,14 @@ func (m Model) View() string {
 			Render(center)
 	}
 
-	// Right side: Agent status
+	// Right side: optional attention + agent status
+	rightText := fmt.Sprintf("Agents: %d/%d", m.ActiveAgents, m.TotalAgents)
+	if m.AttentionNote != "" {
+		rightText = m.AttentionNote + " • " + rightText
+	}
 	right := lipgloss.NewStyle().
 		Foreground(styles.ColorTextDim).
-		Render(fmt.Sprintf("Agents: %d/%d", m.ActiveAgents, m.TotalAgents))
+		Render(rightText)
 
 	// Calculate spacing
 	leftWidth := lipgloss.Width(left)

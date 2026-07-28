@@ -10,8 +10,8 @@ import (
 	"github.com/charmbracelet/bubbles/textarea"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/jonn/hypermux/internal/messages"
-	"github.com/jonn/hypermux/internal/styles"
+	"github.com/newtosh/hypermux/internal/messages"
+	"github.com/newtosh/hypermux/internal/styles"
 )
 
 // InputMode represents the current input mode

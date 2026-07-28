@@ -1,10 +1,10 @@
 # Font Requirements
 
-HyperMux requires a [Nerd Font](https://www.nerdfonts.com/) patched font with ligature support for proper UI rendering. The application uses special glyphs and symbols that are only available in Nerd Fonts.
+hypermux requires a [Nerd Font](https://www.nerdfonts.com/) patched font with ligature support for proper UI rendering. The application uses special glyphs and symbols that are only available in Nerd Fonts.
 
 ## Why Nerd Fonts?
 
-Nerd Fonts are patched fonts that include additional glyphs and icons from popular icon sets. HyperMux uses these symbols throughout the UI for:
+Nerd Fonts are patched fonts that include additional glyphs and icons from popular icon sets. hypermux uses these symbols throughout the UI for:
 
 - Status indicators ( for success,  for errors)
 - Link indicators () for global prompt mode
@@ -172,7 +172,7 @@ Nerd Fonts come in several variants:
 - **Propo** - Proportional width
 - **Light/Bold** - Different weights
 
-For HyperMux, use the **Mono** variant for best results.
+For hypermux, use the **Mono** variant for best results.
 
 ## Alternative Fonts
 
@@ -185,7 +185,7 @@ If JetBrains Mono doesn't suit your preference, these alternatives work well:
 - **Inconsolata Nerd Font** - Compact and clear
 - **DejaVu Sans Mono Nerd Font** - Wide character support
 
-All fonts must be the **Nerd Font patched version** to display HyperMux's UI correctly.
+All fonts must be the **Nerd Font patched version** to display hypermux's UI correctly.
 
 ## Resources
 

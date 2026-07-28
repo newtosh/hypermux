@@ -1,6 +1,6 @@
 # Development Setup Guide
 
-This guide helps you set up a complete development environment for HyperMux.
+This guide helps you set up a complete development environment for hypermux.
 
 ## Quick Setup
 
@@ -199,7 +199,7 @@ If you see "TypeError: fetch failed" or "Execution failed: fetch failed" when us
 
 ### macOS iTerm2: Command+Left/Right Not Working
 
-iTerm2 by default uses Cmd+Left/Right for tab navigation. To use these shortcuts with HyperMux:
+iTerm2 by default uses Cmd+Left/Right for tab navigation. To use these shortcuts with hypermux:
 
 1. Open iTerm2 → Preferences → Keys
 2. Find the shortcuts for "Previous Tab" and "Next Tab"

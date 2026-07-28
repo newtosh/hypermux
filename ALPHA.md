@@ -1,4 +1,4 @@
-# HyperMux Alpha — Verification Guide
+# hypermux Alpha — Verification Guide
 
 > **Status:** Early alpha (public-ready pending maintainer sign-off)
 > **Last audited:** 2026-07-17
@@ -55,7 +55,7 @@ Automated smoke via sibling repo [Tuile](../tuile) (dev-only, not a user depende
 
 | Flow | Status | Notes |
 |------|--------|-------|
-| F1 Launch | ✅ | HyperMux TUI loads, borders render, no I/O errors |
+| F1 Launch | ✅ | hypermux TUI loads, borders render, no I/O errors |
 | F2 Dual-agent + trust | ✅ | `:start claude copilot`, `:trust`, both panes active |
 | F3 Global prompt | ⚠️ | Prompt reaches linked panes; agent response depends on CLI/quota |
 | F4 Diff | ⚠️ | `:diff` opens viewer when workspace has changes |
@@ -116,7 +116,7 @@ For testing changes with an agent (Cursor, Claude, etc.), **Tuile is the live si
 | Marker | Meaning |
 |--------|---------|
 | `Ask anything` | TUI ready; safe to send `:` commands |
-| `HyperMux v` | App booted |
+| `hypermux v` | App booted |
 | `Agents: 2/2` | Both panes have running agents |
 | `trust` / `Trust this folder` | Trust dialog visible — run `:trust` |
 | `input/output error` | PTY I/O failure (regression) |

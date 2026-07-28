@@ -174,6 +174,11 @@ func (m Model) renderTabContent(width int) string {
 
 	switch m.currentTab {
 	case TabNavigation:
+		lines = append(lines, sectionStyle.Render("Getting Started"))
+		lines = append(lines, "")
+		lines = append(lines, descStyle.Render("First run: :start → :trust → type a prompt at the bottom bar."))
+		lines = append(lines, descStyle.Render("Linked panes (orange border) receive global prompts."))
+		lines = append(lines, "")
 		lines = append(lines, sectionStyle.Render("Focus & Movement"))
 		lines = append(lines, "")
 		lines = append(lines, renderEntry("Tab", "Toggle focus between input and pane"))
@@ -224,6 +229,7 @@ func (m Model) renderTabContent(width int) string {
 		lines = append(lines, renderEntry("Blue border", "Active pane"))
 		lines = append(lines, renderEntry("Ctrl+B, l", "Toggle link for focused pane"))
 		lines = append(lines, renderEntry("Ctrl+B, L", "Toggle link for all panes"))
+		lines = append(lines, descStyle.Render("  Maximize (Ctrl+B, m) unlinks background panes from broadcast"))
 
 	case TabCommands:
 		lines = append(lines, sectionStyle.Render("Command Mode (vim-style)"))
@@ -251,13 +257,19 @@ func (m Model) renderTabContent(width int) string {
 		lines = append(lines, renderEntry("Ctrl+[", "Send Esc to agent (cancel)"))
 		lines = append(lines, renderEntry("1-9", "Send number to agent (menu select)"))
 		lines = append(lines, "")
-		lines = append(lines, sectionStyle.Render("HyperMux Actions"))
+		lines = append(lines, sectionStyle.Render("hypermux Actions"))
 		lines = append(lines, "")
 		lines = append(lines, renderEntry("Ctrl+C", "Interrupt agent / Quit (in input)"))
-		lines = append(lines, renderEntry("Ctrl+Q", "Always quit HyperMux"))
+		lines = append(lines, renderEntry("Ctrl+Q", "Always quit hypermux"))
 		lines = append(lines, renderEntry("?", "Toggle this help screen"))
 
 	case TabWorkspace:
+		lines = append(lines, sectionStyle.Render("Trust and safety"))
+		lines = append(lines, "")
+		lines = append(lines, descStyle.Render("hypermux is not a sandbox. It orchestrates external agent CLIs in PTY panes."))
+		lines = append(lines, descStyle.Render(":trust and auto-trust are conveniences for CLI trust dialogs only."))
+		lines = append(lines, descStyle.Render(":trust also enables always-trust-ephemeral for this session (HYPERMUX_AUTO_TRUST=0 wins)."))
+		lines = append(lines, "")
 		lines = append(lines, sectionStyle.Render("Ephemeral Workspace"))
 		lines = append(lines, "")
 
@@ -275,6 +287,11 @@ func (m Model) renderTabContent(width int) string {
 		lines = append(lines, renderEntry("D", "Drop all pending files"))
 		lines = append(lines, renderEntry("n / p", "Next/prev pending file"))
 		lines = append(lines, renderEntry("q / Esc", "Close diff viewer"))
+		lines = append(lines, "")
+		lines = append(lines, sectionStyle.Render("Rollback"))
+		lines = append(lines, "")
+		lines = append(lines, descStyle.Render(":drop discards ephemeral workspace changes."))
+		lines = append(lines, descStyle.Render(":apply may write .bak backups beside originals before applying."))
 	}
 
 	return strings.Join(lines, "\n")

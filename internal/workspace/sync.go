@@ -6,7 +6,7 @@ import (
 	"sync"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/jonn/hypermux/internal/messages"
+	"github.com/newtosh/hypermux/internal/messages"
 )
 
 // WorkspaceSyncManager coordinates synchronization across multiple agent workspaces

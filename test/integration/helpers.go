@@ -18,7 +18,7 @@ func hypermuxProjectDir(t *testing.T) string {
 	}
 	for {
 		data, err := os.ReadFile(filepath.Join(dir, "go.mod"))
-		if err == nil && strings.Contains(string(data), "module github.com/jonn/hypermux") {
+		if err == nil && strings.Contains(string(data), "module github.com/newtosh/hypermux") {
 			return dir
 		}
 		parent := filepath.Dir(dir)

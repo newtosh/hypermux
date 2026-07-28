@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/lipgloss"
-	"github.com/jonn/hypermux/internal/styles"
+	"github.com/newtosh/hypermux/internal/styles"
 )
 
 func TestViewMatchesOuterWidth(t *testing.T) {

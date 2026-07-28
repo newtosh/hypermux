@@ -8,9 +8,9 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/jonn/hypermux/internal/messages"
-	"github.com/jonn/hypermux/internal/styles"
-	"github.com/jonn/hypermux/internal/version"
+	"github.com/newtosh/hypermux/internal/messages"
+	"github.com/newtosh/hypermux/internal/styles"
+	"github.com/newtosh/hypermux/internal/version"
 )
 
 // Model represents a single agent pane
@@ -35,6 +35,20 @@ type Model struct {
 	backgroundAgentIndices []int // Window indices of background agents
 	// All panes info for rendering indicators
 	allPanesInfo []PaneInfo
+	// Attention badge when linked pane needs user action (trust, error, done)
+	attentionBadge string
+	// Best-effort agent mode hint after :tab or screen parse
+	modeHint string
+}
+
+// SetAttentionBadge sets a short attention marker shown in the pane header (e.g. trust, error).
+func (m *Model) SetAttentionBadge(badge string) {
+	m.attentionBadge = badge
+}
+
+// SetModeHint sets a best-effort agent mode label for the pane header.
+func (m *Model) SetModeHint(hint string) {
+	m.modeHint = hint
 }
 
 // PaneInfo contains display information about a pane
@@ -343,20 +357,22 @@ func (m Model) getWelcomeMessage() string {
 	lines := []string{
 		"",
 		"",
-		titleStyle.Render(fmt.Sprintf("HYPERMUX %s", version.Version)),
+		titleStyle.Render(fmt.Sprintf("hypermux %s", version.Version)),
 		"",
 		welcomeStyle.Render("Terminal multiplexer for AI agents"),
-		linkStyle.Render("https://github.com/jonn/hypermux"),
+		welcomeStyle.Render("First run:  :start  →  :trust  →  type a prompt"),
+		linkStyle.Render("https://github.com/newtosh/hypermux"),
 		"",
 		"",
 		welcomeStyle.Render(fmt.Sprintf("type  %s          to start agent", commandStyle.Render(":start<Enter>"))),
 		welcomeStyle.Render(fmt.Sprintf("type  %s           to switch agent", commandStyle.Render(":agent <name>"))),
 		welcomeStyle.Render(fmt.Sprintf("type  %s       to set default agent", commandStyle.Render(":default <name>"))),
-		welcomeStyle.Render(fmt.Sprintf("type  %s      to quit HyperMux", commandStyle.Render("Ctrl+Q"))),
+		welcomeStyle.Render(fmt.Sprintf("type  %s      to quit hypermux", commandStyle.Render("Ctrl+Q"))),
 		"",
 		"",
 		welcomeStyle.Render(fmt.Sprintf("type  %s            for help", commandStyle.Render(":help<Enter>"))),
 		welcomeStyle.Render(fmt.Sprintf("type  %s              for command list", commandStyle.Render("?"))),
+		welcomeStyle.Render(fmt.Sprintf("chords: %s then %s to link panes", commandStyle.Render("Ctrl+B"), commandStyle.Render("l"))),
 		"",
 	}
 
@@ -490,6 +506,21 @@ func (m Model) View() string {
 			Render(" \uf0c1") // nf-fa-link
 	}
 
+	attention := ""
+	if m.attentionBadge != "" {
+		attention = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#FFB86C")).
+			Bold(true).
+			Render(" [" + strings.ToUpper(m.attentionBadge) + "]")
+	}
+
+	modeHint := ""
+	if m.modeHint != "" {
+		modeHint = lipgloss.NewStyle().
+			Foreground(styles.ColorTextDim).
+			Render(" [" + m.modeHint + "]")
+	}
+
 	// Show "No Agent" for empty panes
 	displayName := m.AgentName
 	if displayName == "" {
@@ -497,7 +528,7 @@ func (m Model) View() string {
 	}
 
 	agentName := styles.PaneHeaderStyle.Render(displayName)
-	header := fmt.Sprintf("%s%s %s%s", paneIndicators, statusIcon, agentName, linkIcon)
+	header := fmt.Sprintf("%s%s %s%s%s%s", paneIndicators, statusIcon, agentName, linkIcon, attention, modeHint)
 
 	// Duration display
 	var durationStr string
@@ -670,9 +701,9 @@ func (m Model) renderWorkspaceFooter(width int, borderColor lipgloss.Color) stri
 		Foreground(lipgloss.Color("#8BE9FD")) // Cyan - readable
 
 	// Build the label section
-	labelText := " HyperMux "
+	labelText := " hypermux "
 	if m.scrollMode && m.focused {
-		labelText = " HyperMux [SCROLL] "
+		labelText = " hypermux [SCROLL] "
 	}
 	label := labelStyle.Render(labelText)
 	sep := sepStyle.Render(" ")

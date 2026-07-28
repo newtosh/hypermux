@@ -16,8 +16,8 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/creack/pty"
-	"github.com/jonn/hypermux/internal/messages"
-	"github.com/jonn/hypermux/pkg/vterm"
+	"github.com/newtosh/hypermux/internal/messages"
+	"github.com/newtosh/hypermux/pkg/vterm"
 )
 
 func isTransientPTYErr(err error) bool {
@@ -1612,6 +1612,8 @@ type CursorAgent struct {
 	vtermMu         sync.Mutex
 	lastContent     string
 	outputBuffer    string
+	rawPTY          []byte // cumulative PTY bytes for full vterm replay
+	ptyDirty        bool
 	readinessSent   bool
 	lastPlainScreen string
 	ptyCols         int
@@ -1672,6 +1674,8 @@ func (a *CursorAgent) Start(workDir string, program *tea.Program, cols, rows int
 	a.program = program
 	a.trust.reset()
 	a.outputBuffer = ""
+	a.rawPTY = nil
+	a.ptyDirty = false
 	a.readinessSent = false
 	a.lastPlainScreen = ""
 
@@ -1743,25 +1747,42 @@ func (a *CursorAgent) Start(workDir string, program *tea.Program, cols, rows int
 func (a *CursorAgent) screenContent() string {
 	a.vtermMu.Lock()
 	defer a.vtermMu.Unlock()
+	a.replayVTermLocked()
 	return a.vterm.GetDisplayContent()
 }
 
 func (a *CursorAgent) plainScreen() string {
 	a.vtermMu.Lock()
 	defer a.vtermMu.Unlock()
+	a.replayVTermLocked()
 	return a.vterm.GetPlainContent()
 }
 
-// feedVTerm applies PTY output incrementally with selective full clears on frame resets.
-func (a *CursorAgent) feedVTerm(chunk []byte) {
-	a.vtermMu.Lock()
-	defer a.vtermMu.Unlock()
+const cursorRawPTYMax = 512 * 1024
 
-	extraClear := func(c []byte) bool {
-		return a.trust.wasHandled() && bytes.Contains(c, []byte("Composer")) &&
-			!bytes.Contains(c, []byte("Workspace Trust"))
+// replayVTermLocked rebuilds the nested TUI frame from cumulative PTY output.
+// Incremental writes leave ghost cells when cursor-cli redraws with partial overwrites.
+func (a *CursorAgent) replayVTermLocked() {
+	if !a.ptyDirty || len(a.rawPTY) == 0 {
+		return
 	}
-	feedVTermLocked(a.vterm, chunk, extraClear)
+	a.ptyDirty = false
+
+	a.vterm.Clear()
+	cleaned := stripAgentSequences(a.rawPTY)
+	_ = a.vterm.Write(cleaned)
+	if trustPromptLineCount(a.vterm) > 1 {
+		a.vterm.Clear()
+		_ = a.vterm.Write(cleaned)
+	}
+}
+
+func (a *CursorAgent) appendPTYOutput(chunk []byte) {
+	a.rawPTY = append(a.rawPTY, chunk...)
+	if len(a.rawPTY) > cursorRawPTYMax {
+		a.rawPTY = append([]byte(nil), a.rawPTY[len(a.rawPTY)-cursorRawPTYMax/2:]...)
+	}
+	a.ptyDirty = true
 }
 
 // refreshLoop pushes screen updates on a fixed cadence so PTY reads never block
@@ -1800,8 +1821,11 @@ func (a *CursorAgent) ScreenSnapshot() string {
 }
 
 // ScrollbackText returns cumulative session output preceding the live frame.
+// Cursor Agent is a full-screen nested TUI; raw PTY scrollback duplicates
+// in-place redraws (e.g. "Thinking N tokens" status). The vterm live frame
+// is the sole pane content.
 func (a *CursorAgent) ScrollbackText() string {
-	return scrollbackFromOutput(a.outputBuffer, a.screenContent())
+	return ""
 }
 
 func (a *CursorAgent) readOutput() {
@@ -1839,9 +1863,10 @@ func (a *CursorAgent) readOutput() {
 
 		if n > 0 {
 			rawOutput := buf[:n]
-			cleanedOutput := stripAgentSequences(rawOutput)
 
-			a.feedVTerm(cleanedOutput)
+			a.vtermMu.Lock()
+			a.appendPTYOutput(rawOutput)
+			a.vtermMu.Unlock()
 
 			cleanForReadiness := stripBasicANSI(string(rawOutput))
 			a.outputBuffer += cleanForReadiness
@@ -1868,6 +1893,39 @@ func (a *CursorAgent) readOutput() {
 	}
 }
 
+func (a *CursorAgent) waitForComposerReady(timeout time.Duration) {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		plain := strings.ToLower(a.plainScreen())
+		if strings.Contains(plain, "workspace trust required") {
+			time.Sleep(200 * time.Millisecond)
+			continue
+		}
+		busy := strings.Contains(plain, "thinking") ||
+			strings.Contains(plain, "grepping") ||
+			strings.Contains(plain, "compacting")
+		if !busy && (strings.Contains(plain, "composer") ||
+			strings.Contains(plain, "plan, search") ||
+			strings.Contains(plain, "run everything")) {
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+func (a *CursorAgent) sendComposerFocus() {
+	// Nested TUIs may ignore PTY input until the terminal reports focus-in.
+	_, _ = a.pty.Write([]byte("\x1b[I"))
+}
+
+func (a *CursorAgent) clearComposerInput() {
+	a.sendComposerFocus()
+	time.Sleep(75 * time.Millisecond)
+	// readline-style: beginning of line, then kill to end of line.
+	_, _ = a.pty.Write([]byte("\x01\x0b"))
+	time.Sleep(50 * time.Millisecond)
+}
+
 func (a *CursorAgent) SendInput(input string) error {
 	logDebug("[CursorAgent SendInput] Called with input: %q (len=%d)", input, len(input))
 
@@ -1875,7 +1933,11 @@ func (a *CursorAgent) SendInput(input string) error {
 		return fmt.Errorf("agent not running")
 	}
 
+	a.waitForComposerReady(45 * time.Second)
+
 	outputBefore := a.screenContent()
+	a.clearComposerInput()
+
 	inputBytes := []byte(input)
 
 	n, err := a.pty.Write(inputBytes)
@@ -1904,6 +1966,11 @@ func (a *CursorAgent) SendInput(input string) error {
 		}
 
 		logDebug("[CursorAgent SendInput] No output change detected, retry %d/%d", retry+1, maxRetries)
+		a.clearComposerInput()
+		if _, err = a.pty.Write(inputBytes); err != nil {
+			return fmt.Errorf("failed to resend input: %w", err)
+		}
+		time.Sleep(50 * time.Millisecond)
 		_, err = a.pty.Write([]byte("\r"))
 		if err != nil {
 			return fmt.Errorf("failed to retry Enter: %w", err)

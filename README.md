@@ -1,4 +1,4 @@
-# HyperMux
+# hypermux
 
 A terminal multiplexer for AI coding agents. **Early alpha** — see [ALPHA.md](ALPHA.md) for the supported happy path and known limits.
 
@@ -71,6 +71,8 @@ make dev         # DEBUG=1 ./hypermux
 ```
 
 Integration and browser regression tests (Tuile testkit): [docs/testing.md](docs/testing.md).
+
+Configuration and rollback: [docs/config.md](docs/config.md).
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for architecture and code quality setup.
 

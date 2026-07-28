@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/jonn/hypermux/internal/app"
+	"github.com/newtosh/hypermux/internal/app"
 )
 
 func main() {

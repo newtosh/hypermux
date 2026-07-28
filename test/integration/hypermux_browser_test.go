@@ -11,14 +11,14 @@ import (
 	"time"
 
 	"github.com/chromedp/chromedp"
-	"github.com/jonn/hypermux/internal/version"
+	"github.com/newtosh/hypermux/internal/version"
 	"github.com/newtosh/tuile/testkit"
 )
 
 func TestHypermuxBrowserMatchesPlainScreen(t *testing.T) {
 	binary := hypermuxBinary(t)
 	hypermuxDir := filepath.Dir(binary)
-	versionMarker := "HyperMux " + version.Version
+	versionMarker := "hypermux " + version.Version
 
 	srv := testkit.NewServer(t)
 	proj := t.TempDir()
@@ -27,10 +27,10 @@ func TestHypermuxBrowserMatchesPlainScreen(t *testing.T) {
 	sess.WaitForShell(t)
 	spawn := fmt.Sprintf("HYPERMUX_TEST=1 %s -d %s\n", binary, proj)
 	sess.Input(t, spawn)
-	sess.WaitContainsTimeout(t, "HyperMux", 30*time.Second)
+	sess.WaitContainsTimeout(t, versionMarker, 30*time.Second)
 
 	apiText := sess.PlainScreen(t, 36)
-	if !strings.Contains(apiText, versionMarker) && !strings.Contains(apiText, "HYPERMUX "+version.Version) {
+	if !strings.Contains(apiText, versionMarker) {
 		t.Fatalf("API screen missing version header: %q", apiText[:min(200, len(apiText))])
 	}
 	apiLines := normalizeScreenLines(apiText)
@@ -67,7 +67,7 @@ func TestHypermuxBrowserMatchesPlainScreen(t *testing.T) {
 		t.Skipf("browser automation unavailable: %v", err)
 	}
 
-	for _, marker := range []string{versionMarker, "HYPERMUX " + version.Version, "Ask anything", "Terminal multiplexer"} {
+	for _, marker := range []string{versionMarker, "Ask anything", "Terminal multiplexer"} {
 		if !strings.Contains(browserText, marker) {
 			t.Fatalf("browser missing %q", marker)
 		}
@@ -80,7 +80,7 @@ func TestHypermuxBrowserMatchesPlainScreen(t *testing.T) {
 	if apiLines[0] != browserLines[0] {
 		t.Fatalf("title line mismatch\napi: %q\nbrowser: %q", apiLines[0], browserLines[0])
 	}
-	for _, marker := range []string{"HYPERMUX " + version.Version, "Terminal multiplexer", "Ask anything"} {
+	for _, marker := range []string{versionMarker, "Terminal multiplexer", "Ask anything"} {
 		apiHas := false
 		browserHas := false
 		for _, line := range apiLines {

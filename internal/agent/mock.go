@@ -5,7 +5,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/jonn/hypermux/internal/messages"
+	"github.com/newtosh/hypermux/internal/messages"
 )
 
 // MockAgent simulates an agent for testing without launching real processes

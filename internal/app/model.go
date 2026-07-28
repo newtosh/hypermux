@@ -13,15 +13,15 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/jonn/hypermux/internal/agent"
-	"github.com/jonn/hypermux/internal/components/diffviewer"
-	"github.com/jonn/hypermux/internal/components/help"
-	"github.com/jonn/hypermux/internal/components/input"
-	"github.com/jonn/hypermux/internal/components/pane"
-	"github.com/jonn/hypermux/internal/components/statusbar"
-	"github.com/jonn/hypermux/internal/messages"
-	"github.com/jonn/hypermux/internal/styles"
-	"github.com/jonn/hypermux/internal/workspace"
+	"github.com/newtosh/hypermux/internal/agent"
+	"github.com/newtosh/hypermux/internal/components/diffviewer"
+	"github.com/newtosh/hypermux/internal/components/help"
+	"github.com/newtosh/hypermux/internal/components/input"
+	"github.com/newtosh/hypermux/internal/components/pane"
+	"github.com/newtosh/hypermux/internal/components/statusbar"
+	"github.com/newtosh/hypermux/internal/messages"
+	"github.com/newtosh/hypermux/internal/styles"
+	"github.com/newtosh/hypermux/internal/workspace"
 )
 
 // debug flag set by New() based on environment
@@ -163,26 +163,27 @@ type Model struct {
 	helpModal help.Model // Tabbed help component
 
 	// State
-	workingDir      string
-	quitting        bool
-	program         *tea.Program
-	focusMode       FocusMode
-	viewMode        ViewMode     // Current view mode (normal/maximized)
-	maximizedPane   int          // Index of maximized pane (-1 if none)
-	manualLinkState map[int]bool // Manual link overrides per pane
-	savedLinkStates map[int]bool // Saved link states during maximize
-	chordMode       bool         // Whether waiting for chord key after Ctrl+B
-	chordTime       int64        // Timestamp when chord mode started
-	scrollMode      bool         // Whether in scroll/navigation mode
-	navMode         bool         // Whether in nav mode for pane switching
-	showHelp        bool
-	pendingPrompts  map[int]string // Per-pane prompts waiting for agent readiness
-	testMode        bool           // Whether we're in test mode
-	devMode         bool           // Whether we're in dev mode (with mock workspace)
-	confirmingQuit  bool           // Whether we're waiting for quit confirmation
-	quitConfirmTime int64          // Timestamp when quit confirmation started
-	config          *Config        // User configuration
-	resizeMu        sync.Mutex
+	workingDir         string
+	quitting           bool
+	program            *tea.Program
+	focusMode          FocusMode
+	viewMode           ViewMode     // Current view mode (normal/maximized)
+	maximizedPane      int          // Index of maximized pane (-1 if none)
+	manualLinkState    map[int]bool // Manual link overrides per pane
+	savedLinkStates    map[int]bool // Saved link states during maximize
+	chordMode          bool         // Whether waiting for chord key after Ctrl+B
+	chordTime          int64        // Timestamp when chord mode started
+	scrollMode         bool         // Whether in scroll/navigation mode
+	navMode            bool         // Whether in nav mode for pane switching
+	showHelp           bool
+	pendingPrompts     map[int]string // Per-pane prompts waiting for agent readiness
+	sessionAlwaysTrust bool           // Session-scoped always-trust ephemeral (see :trust)
+	testMode           bool           // Whether we're in test mode
+	devMode            bool           // Whether we're in dev mode (with mock workspace)
+	confirmingQuit     bool           // Whether we're waiting for quit confirmation
+	quitConfirmTime    int64          // Timestamp when quit confirmation started
+	config             *Config        // User configuration
+	resizeMu           sync.Mutex
 }
 
 // New creates a new application model
@@ -1082,14 +1083,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 					if shouldSend {
 						logDebug("[Update] Sending to linked pane %d", i)
-						err := a.SendInput(msg.Prompt)
-						if err != nil {
-							logDebug("[Update] SendInput to agent %d failed: %v", i, err)
-							m.pendingPrompts[i] = msg.Prompt
-							m.panes[i].AppendOutput("\n[Agent not running. Use :start to begin]\n")
-						} else {
-							delete(m.pendingPrompts, i)
-						}
+						m.sendPromptToPane(i, msg.Prompt)
 					} else {
 						logDebug("[Update] Skipping unlinked pane %d", i)
 					}
@@ -1098,13 +1092,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			// In pane focus mode, send to focused agent only
 			if m.focusedPane < len(m.agents) && m.focusedPane < len(m.panes) {
-				a := m.agents[m.focusedPane]
-				if a != nil {
-					err := a.SendInput(msg.Prompt)
-					if err != nil {
-						logDebug("[Update] SendInput failed: %v", err)
-						m.panes[m.focusedPane].AppendOutput("\n[Agent not running. Use :start to begin]\n")
-					}
+				if m.agents[m.focusedPane] != nil {
+					m.sendPromptToPane(m.focusedPane, msg.Prompt)
 				} else {
 					logDebug("[Update] No agent at focused pane %d", m.focusedPane)
 					m.panes[m.focusedPane].AppendOutput("\n[No agent started. Use :start to begin]\n")
@@ -1117,19 +1106,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		logDebug("[Update] Agent ready message received for %s", msg.AgentName)
 		for i, a := range m.agents {
 			if a != nil && a.Name() == msg.AgentName {
-				prompt, ok := m.pendingPrompts[i]
-				if !ok || prompt == "" {
-					logDebug("[Update] No pending prompt for pane %d", i)
-					break
-				}
-				delete(m.pendingPrompts, i)
-				logDebug("[Update] Sending pending prompt to pane %d: %q", i, prompt)
-				err := a.SendInput(prompt)
-				if err != nil {
-					logDebug("[Update] SendInput failed: %v", err)
-					m.pendingPrompts[i] = prompt
-					m.panes[i].AppendOutput("\n[Error sending prompt: " + err.Error() + "]\n")
-				}
+				m.flushPendingPromptForPane(i)
 				break
 			}
 		}
@@ -1160,6 +1137,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					}
 					m.panes[i].SetAgentScreenContent(content, scrollback)
 				}
+				m.syncPaneSignals(i, a)
+				m.flushPendingPromptForPane(i)
 				break
 			}
 		}
@@ -1180,10 +1159,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		for i, a := range m.agents {
 			if a != nil && a.Name() == msg.AgentName {
 				m.panes[i].SetStatus(messages.StatusCompleted)
+				if i != m.focusedPane && m.isPaneLinked(i) {
+					m.panes[i].SetAttentionBadge("done")
+				}
 				break
 			}
 		}
 		m.updateAgentCount()
+		m.updateAttentionSummary()
 
 	case messages.AgentErrorMsg:
 		// Show error in pane
@@ -1191,9 +1174,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if a != nil && a.Name() == msg.AgentName {
 				m.panes[i].AppendOutput("\n[Error: " + msg.Error.Error() + "]\n")
 				m.panes[i].SetStatus(messages.StatusError)
+				if i != m.focusedPane && m.isPaneLinked(i) {
+					m.panes[i].SetAttentionBadge("error")
+				}
 				break
 			}
 		}
+		m.updateAttentionSummary()
 
 	// Workspace messages
 	case messages.WorkspaceCreatedMsg:
@@ -1545,10 +1532,12 @@ func (m *Model) renderWelcomeScreen() string {
 	lines := []string{
 		"",
 		"",
-		titleStyle.Render("HYPERMUX - Multi-Agent Terminal"),
+		titleStyle.Render("hypermux - Multi-Agent Terminal"),
 		"",
 		welcomeStyle.Render("No agents running"),
 		"",
+		"",
+		welcomeStyle.Render("First run:  :start  →  :trust  →  type a prompt"),
 		"",
 		welcomeStyle.Render(fmt.Sprintf("type  %s          to start an agent", commandStyle.Render(":start<Enter>"))),
 		welcomeStyle.Render(fmt.Sprintf("type  %s   to start specific agent", commandStyle.Render(":start <agent>"))),
@@ -1557,6 +1546,7 @@ func (m *Model) renderWelcomeScreen() string {
 		"",
 		"",
 		welcomeStyle.Render(fmt.Sprintf("type  %s            for help", commandStyle.Render(":help<Enter>"))),
+		welcomeStyle.Render(fmt.Sprintf("chords: %s then %s to link panes", commandStyle.Render("Ctrl+B"), commandStyle.Render("l"))),
 		"",
 	}
 
@@ -1930,7 +1920,14 @@ func (m *Model) handleCommand(command string) {
 		}
 
 	case "trust", "accept", "accept-trust":
-		// Send Enter to each agent PTY to accept folder-trust prompts (headless/API automation)
+		m.sessionAlwaysTrust = true
+		for i, a := range m.agents {
+			if a == nil {
+				continue
+			}
+			ephemeral := i < len(m.workspaces) && m.workspaces[i] != nil
+			m.configureEphemeralTrust(a, ephemeral)
+		}
 		m.trustAllAgents()
 
 	case "tab":
@@ -1986,15 +1983,16 @@ func (m *Model) handleCommand(command string) {
 		}
 
 		helpText := fmt.Sprintf(`
-HyperMux Commands (press : to enter command mode):
+hypermux Commands (press : to enter command mode):
   start, init       - Start agent in ephemeral workspace
   stop, quit        - Stop agent and cleanup workspace
   restart           - Restart agent with fresh workspace
   agent <name>      - Switch agent (claude, copilot, codex, or cursor)
   default <name>    - Set default agent for next session
   help              - Show this help
-  trust             - Accept folder-trust prompts (all panes; headless/Tuile)
+  trust             - Accept folder-trust prompts (all panes; also enables session always-trust)
                       Ephemeral workspaces auto-accept trust by default (HYPERMUX_AUTO_TRUST=0 to disable)
+                      hypermux is not a sandbox — trust only aids external CLI dialogs
   tab [n|all]       - Send Tab to agent (mode cycle); default=focused pane
 
 Workspace Commands:
@@ -2016,7 +2014,6 @@ Default agent: %s
 Tip: Press : to enter command mode, then type a command and press Enter.
      Press Esc to exit command mode without executing.
 `, devModeInfo, claudeStatus, copilotStatus, codexStatus, cursorStatus, currentAgent, m.config.DefaultAgent)
-		m.panes[m.focusedPane].AppendOutput(helpText)
 		m.panes[m.focusedPane].AppendOutput(helpText)
 
 	case "agent":
@@ -2436,7 +2433,7 @@ func (m *Model) renderHelpOverlay(base string) string {
 		Bold(true).
 		Foreground(styles.ColorAccent).
 		Background(styles.ColorChrome).
-		Render("HyperMux")
+		Render("hypermux")
 
 	helpText := lipgloss.NewStyle().
 		Foreground(styles.ColorFocusedPrompt).
@@ -2707,6 +2704,7 @@ func (m *Model) updateAgentCount() {
 	}
 
 	m.statusBar.SetPaneInfo(m.focusedPane, paneNames, paneLinked, viewMode, m.maximizedPane)
+	m.updateAttentionSummary()
 }
 
 // setupDevModeWorkspace creates a mock workspace with test files for development
@@ -2738,9 +2736,9 @@ func (m *Model) setupDevModeWorkspace() error {
 
 	// Create some mock files with changes
 	mockFiles := map[string]string{
-		"CONTRIBUTING.md": `# Contributing to HyperMux
+		"CONTRIBUTING.md": `# Contributing to hypermux
 
-Thank you for your interest in contributing to HyperMux! This document provides guidelines and instructions for contributing.
+Thank you for your interest in contributing to hypermux! This document provides guidelines and instructions for contributing.
 
 ## Code of Conduct
 
@@ -2775,7 +2773,7 @@ Run tests with: ` + "`go test ./...`" + `
 
 Feel free to open an issue if you have questions!
 `,
-		"README.md": `# HyperMux
+		"README.md": `# hypermux
 
 A terminal multiplexer for AI coding agents.
 
@@ -2789,12 +2787,12 @@ A terminal multiplexer for AI coding agents.
 ## Installation
 
 ` + "```bash" + `
-go install github.com/jonn/hypermux/cmd/hypermux@latest
+go install github.com/newtosh/hypermux/cmd/hypermux@latest
 ` + "```" + `
 
 ## Usage
 
-Start HyperMux:
+Start hypermux:
 
 ` + "```bash" + `
 hypermux
@@ -3051,10 +3049,107 @@ func (m *Model) autoTrustEphemeralEnabled() bool {
 			return true
 		}
 	}
+	if m.sessionAlwaysTrust {
+		return true
+	}
 	if m.config.AutoTrustEphemeral != nil {
 		return *m.config.AutoTrustEphemeral
 	}
 	return true
+}
+
+func (m *Model) isPaneLinked(i int) bool {
+	if manualState, exists := m.manualLinkState[i]; exists {
+		return manualState
+	}
+	return m.focusMode == FocusInput
+}
+
+func (m *Model) sendPromptToPane(i int, prompt string) {
+	if i < 0 || i >= len(m.agents) || m.agents[i] == nil {
+		return
+	}
+	a := m.agents[i]
+	screen := agent.LiveScreen(a)
+	if agent.BusyForPrompt(screen) {
+		m.pendingPrompts[i] = prompt
+		logDebug("[Update] Queued prompt for busy pane %d", i)
+		return
+	}
+	err := a.SendInput(prompt)
+	if err != nil {
+		logDebug("[Update] SendInput to agent %d failed: %v", i, err)
+		m.pendingPrompts[i] = prompt
+		if i < len(m.panes) {
+			m.panes[i].AppendOutput("\n[Agent not running. Use :start to begin]\n")
+		}
+		return
+	}
+	delete(m.pendingPrompts, i)
+}
+
+func (m *Model) flushPendingPromptForPane(i int) {
+	prompt, ok := m.pendingPrompts[i]
+	if !ok || prompt == "" || i >= len(m.agents) || m.agents[i] == nil {
+		return
+	}
+	screen := agent.LiveScreen(m.agents[i])
+	if agent.BusyForPrompt(screen) {
+		return
+	}
+	delete(m.pendingPrompts, i)
+	logDebug("[Update] Flushing pending prompt to pane %d", i)
+	if err := m.agents[i].SendInput(prompt); err != nil {
+		m.pendingPrompts[i] = prompt
+		if i < len(m.panes) {
+			m.panes[i].AppendOutput("\n[Error sending prompt: " + err.Error() + "]\n")
+		}
+	}
+}
+
+func (m *Model) syncPaneSignals(i int, a agent.Agent) {
+	if i >= len(m.panes) || a == nil {
+		return
+	}
+	screen := agent.LiveScreen(a)
+	if hint := agent.ParseModeHint(screen); hint != "" {
+		m.panes[i].SetModeHint(hint)
+	}
+	if i == m.focusedPane {
+		return
+	}
+	if !m.isPaneLinked(i) {
+		m.panes[i].SetAttentionBadge("")
+		return
+	}
+	if agent.TrustPromptVisible(screen) {
+		m.panes[i].SetAttentionBadge("trust")
+		return
+	}
+	if m.panes[i].Status == messages.StatusError {
+		m.panes[i].SetAttentionBadge("error")
+	}
+}
+
+func (m *Model) updateAttentionSummary() {
+	if m.focusMode != FocusInput {
+		m.statusBar.SetAttentionNote("")
+		return
+	}
+	for i := range m.panes {
+		if i == m.focusedPane || !m.isPaneLinked(i) {
+			continue
+		}
+		if m.panes[i].Status == messages.StatusError {
+			m.statusBar.SetAttentionNote("Background pane needs attention")
+			return
+		}
+		if a := m.agents[i]; a != nil && agent.TrustPromptVisible(agent.LiveScreen(a)) {
+			m.statusBar.SetAttentionNote("Background pane needs trust")
+			return
+		}
+	}
+	m.statusBar.SetAttentionNote("")
 }
 
 func (m *Model) configureEphemeralTrust(a agent.Agent, ephemeral bool) {

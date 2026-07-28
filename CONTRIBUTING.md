@@ -1,6 +1,8 @@
-# Contributing to HyperMux
+# Contributing to hypermux
 
-Thank you for your interest in contributing to HyperMux! This document provides guidelines and instructions for contributing.
+Thank you for your interest in contributing to hypermux! This document provides guidelines and instructions for contributing.
+
+The product name is **hypermux** (lowercase) in user-facing text.
 
 ## Code of Conduct
 
@@ -23,7 +25,7 @@ By participating in this project, you agree to maintain a respectful and collabo
 1. Clone the repository
 
 ```bash
-git clone https://github.com/jonn/hypermux.git
+git clone https://github.com/newtosh/hypermux.git
 cd hypermux
 ```
 
@@ -49,7 +51,7 @@ make pre-commit-install
 
 ## Project Architecture
 
-HyperMux follows a clean architecture with separation of concerns:
+hypermux follows a clean architecture with separation of concerns:
 
 ### Directory Structure
 

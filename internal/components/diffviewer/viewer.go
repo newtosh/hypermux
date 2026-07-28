@@ -7,7 +7,7 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/jonn/hypermux/internal/workspace"
+	"github.com/newtosh/hypermux/internal/workspace"
 )
 
 // FileAction represents the action to take on a file

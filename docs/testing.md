@@ -1,6 +1,6 @@
-# Testing HyperMux
+# Testing hypermux
 
-HyperMux uses fast unit tests for everyday development and **Tuile-backed integration tests** for TUI rendering, dual-pane layout, trust flow, and browser observe mode.
+hypermux uses fast unit tests for everyday development and **Tuile-backed integration tests** for TUI rendering, dual-pane layout, trust flow, and browser observe mode.
 
 ## Unit tests (default)
 
@@ -15,11 +15,11 @@ No Chrome required. Integration-tagged tests are excluded automatically.
 
 ## Integration tests (Tuile testkit)
 
-Integration tests live in `test/integration/` and use [`github.com/newtosh/tuile/testkit`](https://github.com/newtosh/tuile/tree/main/testkit) to start an in-process Tuile server, drive HyperMux over the HTTP API, and compare headless screen output with the browser `/view` viewer.
+Integration tests live in `test/integration/` and use [`github.com/newtosh/tuile/testkit`](https://github.com/newtosh/tuile/tree/main/testkit) to start an in-process Tuile server, drive hypermux over the HTTP API, and compare headless screen output with the browser `/view` viewer.
 
 ### Prerequisites
 
-1. **Build HyperMux** — `make build` (or set `HYPERMUX_BIN` to an absolute path)
+1. **Build hypermux** — `make build` (or set `HYPERMUX_BIN` to an absolute path)
 2. **Sibling Tuile repo** — `go.mod` uses `replace github.com/newtosh/tuile => ../tuile` for local dev (`git clone https://github.com/newtosh/tuile.git ../tuile`)
 3. **Chrome/Chromium** — required for browser parity tests; tests call `t.Skip` when chromedp cannot launch a browser
 4. **Agent CLIs (optional)** — `TestHypermuxDualAgentTrustAndBorders` skips unless `claude` and `copilot` are on `PATH`
@@ -55,7 +55,7 @@ go test -tags=integration ./test/integration/... -count=2
 
 ### Focus after `:start` / `:trust` / `:tab`
 
-HyperMux returns keyboard focus to the global prompt bar after these commands so linked prompts broadcast correctly. Integration tests call `ensureGlobalPromptFocused` as a belt-and-suspenders check when driving via Tuile.
+hypermux returns keyboard focus to the global prompt bar after these commands so linked prompts broadcast correctly. Integration tests call `ensureGlobalPromptFocused` as a belt-and-suspenders check when driving via Tuile.
 
 ### Patterns (from testkit)
 
@@ -78,7 +78,7 @@ make test-ci          # unit + browser/trust smoke (~1–2 min with Chrome)
 make test-integration # full suite including agent permutations
 ```
 
-Tuile is checked out beside the HyperMux workspace in CI and wired via `go mod edit -replace` for the `replace` directive in `go.mod`.
+Tuile is checked out beside the hypermux workspace in CI and wired via `go mod edit -replace` for the `replace` directive in `go.mod`.
 
 ### Pre-commit (local, speed-optimized)
 
